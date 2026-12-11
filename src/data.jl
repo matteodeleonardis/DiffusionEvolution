@@ -155,6 +155,25 @@ function compute_pca(fasta_files::Vector{String}, fasta_file_wt=nothing; weight,
     println("Computing PCA.")
 
     pca = fit(PCA, x_1hot, maxoutdim=maxoutdim);
+    fix_pca_signs!(pca)
+    return pca
+end
+
+"""
+    fix_pca_signs!(pca)
+
+Eigenvectors are defined up to a sign, which depends on the LAPACK/BLAS build. Make it
+deterministic: flip each component so that its largest-magnitude loading is positive
+(ties broken by the first such index).
+"""
+function fix_pca_signs!(pca)
+    P = projection(pca)   # the matrix stored in the PCA object, modified in place
+    for k in axes(P, 2)
+        i = argmax(abs.(view(P, :, k)))
+        if P[i, k] < 0
+            P[:, k] .*= -1
+        end
+    end
     return pca
 end
 

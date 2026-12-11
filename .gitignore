@@ -1,2 +1,12 @@
 results
 Manifest.toml
+*.svg
+*.png
+*.fasta
+*.txt
+*.sto
+*.zip
+OU_optimization_fixes.md
+*.jld2
+.vscode/
+.ipynb*

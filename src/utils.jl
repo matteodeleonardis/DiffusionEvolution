@@ -223,3 +223,34 @@ function derivative_nonuniform(x, y)
 
     return dy
 end
+
+
+"""
+    atomic_write(f, path)
+
+Call `f(tmp)` to write a temporary file in the same folder as `path`, then rename it
+to `path`. The rename is atomic, so readers and concurrent writers of `path` (e.g.
+several analyses run in parallel that save the same file) never see, or crash on, a
+partially written file: the last complete write wins. The temporary file keeps the
+extension of `path`, and is removed if `f` throws.
+"""
+function atomic_write(f, path::AbstractString)
+    dir, base = splitdir(path)
+    stem, ext = splitext(base)
+    tmp = joinpath(dir, ".$(stem).$(getpid()).$(string(rand(UInt32), base=16)).tmp$(ext)")
+    try
+        f(tmp)
+        mv(tmp, path; force=true)
+    catch
+        isfile(tmp) && rm(tmp; force=true)
+        rethrow()
+    end
+    return path
+end
+
+"""
+    atomic_open(f, path)
+
+Like `open(f, path, "w")`, but written atomically through `atomic_write`.
+"""
+atomic_open(f, path::AbstractString) = atomic_write(tmp -> open(f, tmp, "w"), path)

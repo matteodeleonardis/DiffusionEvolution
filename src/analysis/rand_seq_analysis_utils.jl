@@ -1,5 +1,177 @@
+# --------------------------------------------------------------------------
+# Caching of the random-sequence controls.
+#
+# The three controls (:uniform, :profile, :site_mut) are drawn from the RNG at
+# the start of every analysis run, so two runs of the same command would
+# otherwise compare the OU model against two different control sets and give
+# slightly different p-values.  The sequences are therefore written to
+# data/random_samples/<dataset>/ the first time they are generated and reloaded
+# verbatim on every later run.
+#
+# Caching the sequences themselves, rather than only a seed, is deliberate:
+# it survives changes to Julia's RNG stream and lets the controls be shipped
+# with the paper and inspected independently.  A seed is still set before
+# generation so that the first run is reproducible too.
+# --------------------------------------------------------------------------
+
+"""
+    random_samples_dir(dataset)
+
+`data/random_samples/<dataset>`, created if missing.  Change the path here to
+move every cached control at once.
+"""
+function random_samples_dir(dataset)
+    dir = normpath(joinpath(@__DIR__, "..", "..", "data", "random_samples", String(dataset)))
+    mkpath(dir)
+    return dir
+end
+
+
+"""
+    random_samples_paths(dataset, rand_seq, times)
+
+One plain-text file per round, one sequence per line — the same format as the
+DHFR `.aln` round files, so `read_sequences` reads them back directly.
+"""
+function random_samples_paths(dataset, rand_seq, times)
+    dir = random_samples_dir(dataset)
+    return [joinpath(dir, "$(dataset)_$(String(rand_seq))_round_$(t).txt") for t in times]
+end
+
+
+"""
+    save_random_samples(rand_samples, dataset, rand_seq, times, file_rounds, n_samples, seed)
+
+Write the generated controls plus a small metadata file recording how they
+were produced.
+"""
+function save_random_samples(rand_samples, dataset, rand_seq, times, file_rounds, n_samples, seed)
+
+    paths = random_samples_paths(dataset, rand_seq, times)
+    for (i, path) in enumerate(paths)
+        atomic_open(path) do io
+            for s in rand_samples[i]
+                println(io, s)
+            end
+        end
+    end
+
+    meta_path = joinpath(random_samples_dir(dataset), "$(dataset)_$(String(rand_seq))_metadata.txt")
+    atomic_open(meta_path) do io
+        println(io, "# Cached random-sequence control, reloaded verbatim by later analysis runs.")
+        println(io, "dataset $dataset")
+        println(io, "control $(String(rand_seq))")
+        println(io, "n_samples_per_round $n_samples")
+        println(io, "seed $seed")
+        println(io, "generated $(Libc.strftime("%Y-%m-%d %H:%M:%S", time()))")
+        println(io, "times $(join(times, " "))")
+        for f in file_rounds
+            println(io, "source_round $(basename(f))")
+        end
+    end
+
+    println("Saved random samples for control $(String(rand_seq)) in $(random_samples_dir(dataset)) "
+        * "($(length(paths)) rounds x $n_samples sequences)")
+
+    return paths
+end
+
+
+"""
+    load_random_samples(dataset, rand_seq, times, n_samples, L)
+
+Read back a cached control, or return `nothing` if none of its files exist.
+
+Cached controls are never overwritten implicitly: if only some of the round files
+exist, or they do not match the requested shape (sequences per round, sequence
+length), this throws an error instead of drawing a new set. Delete the files, or
+pass `regenerate=true` to `get_random_samples`, to replace them on purpose.
+"""
+function load_random_samples(dataset, rand_seq, times, n_samples, L)
+
+    paths = random_samples_paths(dataset, rand_seq, times)
+    present = filter(isfile, paths)
+    isempty(present) && return nothing
+    if length(present) != length(paths)
+        error("Cached control $(String(rand_seq)) is incomplete in $(random_samples_dir(dataset)): missing " *
+            join(basename.(filter(!isfile, paths)), ", ") * ". Refusing to regenerate over existing files; " *
+            "delete them or pass regenerate=true.")
+    end
+
+    rand_samples = Vector{Vector{String}}(undef, length(paths))
+    for (i, path) in enumerate(paths)
+        seqs = map(x -> uppercase(x[2]), read_sequences(path))
+        if length(seqs) != n_samples
+            error("Cached control $(basename(path)) holds $(length(seqs)) sequences but $n_samples were requested. " *
+                "Refusing to regenerate over existing files; pass n_samples=$(length(seqs)), delete them, or pass regenerate=true.")
+        end
+        if any(s -> length(s) != L, seqs)
+            error("Cached control $(basename(path)) holds sequences of the wrong length (expected $L). " *
+                "Refusing to regenerate over existing files; delete them or pass regenerate=true.")
+        end
+        rand_samples[i] = seqs
+    end
+
+    return rand_samples
+end
+
+
+"""
+    get_random_samples(file_rounds, file_wt, rand_seq, dataset, times; n_samples=10000, seed=1234, regenerate=false)
+
+Return `(rand_samples, d_hamm_init_rand, d_hamm_init_data, weights_data)` for
+the requested control. If `data/random_samples/<dataset>/` already holds the
+control it is always reused (an incomplete or mismatched cache is an error, never
+silently replaced); new samples are drawn only when no file of the control exists.
+
+The data-side statistics (`d_hamm_init_data`, `weights_data`) are deterministic
+functions of the round files and are always recomputed; only the random draws
+are cached.  `d_hamm_init_rand` is recomputed from the sequences themselves, so
+it is consistent whether they were generated or loaded.
+
+Pass `regenerate=true` to deliberately overwrite an existing cache with a fresh draw.
+"""
+function get_random_samples(file_rounds, file_wt, rand_seq, dataset, times;
+    n_samples=10000, seed=1234, regenerate=false)
+
+    wt_seq = uppercase(read_sequences(file_wt)[1][2])
+    L = length(wt_seq)
+
+    # Deterministic, always recomputed.
+    if rand_seq == :uniform
+        stats, d_hamm_init_data, weights_data = compute_average_mut_rate(file_rounds, file_wt)
+        generate = () -> produce_random_data(stats, file_wt; n_samples=n_samples)
+    elseif rand_seq == :profile
+        stats, d_hamm_init_data, weights_data = compute_profile_stats(file_rounds, file_wt)
+        generate = () -> produce_random_profile_data(stats, file_wt; n_samples=n_samples)
+    elseif rand_seq == :site_mut
+        stats, d_hamm_init_data, weights_data = compute_site_mut_stats(file_rounds, file_wt)
+        generate = () -> produce_site_mut_data(stats, file_wt; n_samples=n_samples)
+    else
+        error("Invalid type of random sequence generation: $(rand_seq). Options: :uniform, :profile, :site_mut.")
+    end
+
+    cached = regenerate ? nothing : load_random_samples(dataset, rand_seq, times, n_samples, L)
+
+    if isnothing(cached)
+        Random.seed!(seed)
+        rand_samples, _ = generate()
+        save_random_samples(rand_samples, dataset, rand_seq, times, file_rounds, n_samples, seed)
+    else
+        rand_samples = cached
+        println("Reusing cached random samples for control $(String(rand_seq)) from $(random_samples_dir(dataset)). "
+            * "Delete that folder or pass regenerate=true to draw a fresh set.")
+    end
+
+    wt_chars = collect(wt_seq)
+    d_hamm_init_rand = [[sum(collect(s) .!= wt_chars) for s in round_samples] for round_samples in rand_samples]
+
+    return rand_samples, d_hamm_init_rand, d_hamm_init_data, weights_data
+end
+
+
 function compute_average_mut_rate(input::Vector, init)
-    
+
     Z, counts, wt = read_fasta(input, init)
     L = length(wt)
     dist_from_wt = [zeros(Int, size(Z, 2)) for _ in eachindex(input)]

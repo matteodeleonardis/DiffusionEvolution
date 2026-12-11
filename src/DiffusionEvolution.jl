@@ -31,7 +31,7 @@ module DiffusionEvolution
     export compute_energy, compute_weight, get_potts_params, compute_entropy, hist2d_with_marginals, derivative_nonuniform
 
     include("inference.jl")
-    export infer_series, fit_series, get_params_tens, log_likelihood_variants
+    export infer_series, fit_series, get_params_tens, log_likelihood_variants, infer_training_signs
 
     include("contacts.jl")
     export compute_norm, corr_APC, compute_true_positives, compute_frob_norm, contact_plot
@@ -136,7 +136,12 @@ module DiffusionEvolution
     include("analysis/reprint_inference_pse1.jl")
     export reprint_inference_pse1
 
+    include("analysis/phmm.jl")
+    export ProfileHMM, fit_phmm, score_phmm, run_phmm_analysis, check_phmm_assumptions
+
     include("analysis/rand_seq_analysis_utils.jl")
+    include("analysis/rand_seq_analysis_core.jl")
+    export get_random_samples, save_random_samples, load_random_samples, random_samples_dir
 
     include("analysis/rand_seq_analysis_dhfr.jl")
     export rand_seq_analysis_dhfr

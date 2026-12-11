@@ -166,3 +166,68 @@ end
 
 
 
+
+
+"""
+    infer_training_signs(model_pars, x0, round_means, times; gamma_min=1e-2, maxiter=20)
+
+The sign of every principal component is arbitrary. The models in `model_pars` were
+trained in the PCA frame of the training machine, and a PCA recomputed elsewhere (or
+with a different sign convention, see `fix_pca_signs!`) can have some components
+flipped with respect to it. Applying a model to data projected in a flipped frame
+gives meaningless likelihoods.
+
+This function recovers the sign vector `s` (one ±1 per component, length = largest d)
+such that `s .* x` maps a locally projected point `x` into the training frame.
+
+- `x0`: wild type projected on the local PCA (at least max d components);
+- `round_means[r]`: count-weighted mean of experimental round r in the local PCA;
+- `times`: times of the rounds in `round_means`.
+
+Each model is trained on the first `settings.initialize` rounds. For a model, the sign
+of component k is chosen so that the model mean at the training rounds, computed with
+the wild type in the training frame, matches the sign of the data mean (iterated until
+stable, since the model mean depends on the signs through x0). The model mean of a model
+with tiny gamma stays at x0 whatever the signs, so models with gamma < `gamma_min` do
+not vote. The signs are a property of the PCA, shared by every model, so each component
+takes the majority vote of the models that include it (+1 if no model votes).
+"""
+function infer_training_signs(model_pars, x0, round_means, times; gamma_min=1e-2, maxiter=20)
+    dvals = [parse(Int, split(split(basename(p), ".")[1], "_")[end]) for p in model_pars]
+    dmax = maximum(dvals)
+    votes = zeros(dmax)
+    nvotes = zeros(Int, dmax)
+
+    for (p, d) in zip(model_pars, dvals)
+        x = JLD2.load(p)["x_opt"]
+        settings = JLD2.load(replace(p, ".pars.jld2" => ".settings.jld2"))["model_settings"]
+        gamma = get_gamma(x, d)
+        gamma < gamma_min && continue
+        train = 1:settings.initialize
+        s = ones(d)
+        for it in 1:maxiter
+            score = zeros(d)
+            for r in train
+                mu, _ = compute_parameters(x, gamma, times[r], s .* x0[1:d], d,
+                    settings.epsilon_J, settings.lambda)
+                score .+= mu .* round_means[r][1:d]   # training frame vs local frame
+            end
+            s_new = ifelse.(score .< 0, -1.0, 1.0)
+            s_new == s && break
+            s = s_new
+            it == maxiter && @warn "PCA sign alignment did not converge for d=$d"
+        end
+        votes[1:d] .+= s
+        nvotes[1:d] .+= 1
+    end
+
+    s = ifelse.(votes .< 0, -1.0, 1.0)
+    flipped = findall(<(0), s)
+    println("PCA components flipped w.r.t. the training frame: ",
+        isempty(flipped) ? "none" : join(flipped, ","))
+    split_votes = findall(k -> nvotes[k] > 0 && abs(votes[k]) < 0.5 * nvotes[k], 1:dmax)
+    isempty(split_votes) || println("  split sign votes (less reliable) for PCs ", join(split_votes, ","))
+    no_votes = findall(==(0), nvotes)
+    isempty(no_votes) || @warn "No model with gamma >= $gamma_min covers PCs $(first(no_votes))-$(last(no_votes)): their sign is assumed +1"
+    return s
+end

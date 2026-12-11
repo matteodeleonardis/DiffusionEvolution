@@ -1,0 +1,11 @@
+protein	round	source_file	L	n_raw	n_removed	n_kept	n_unique	n_unique_count_ge2	n_unique_with_gap	n_dropped_gapped	q
+dhfr	merged	data/dhfr/Round1_Q15_C10_aa.aln,data/dhfr/Round2_Q15_C10_aa.aln,data/dhfr/Round3_Q15_C10_aa.aln,data/dhfr/Round4_Q15_C10_aa.aln,data/dhfr/Round5_Q15_C10_aa.aln,data/dhfr/Gen15_aa.aln	186	165216	0	165216	96336	26786	0	0	20
+pse1	merged	data/pse1/Rnd10.fas,data/pse1/Rnd20_init.fas	266	159449	849	158600	147969	10631	0	773	20
+dhfr	1	data/dhfr/Round1_Q15_C10_aa.aln	186	10944	0	10944	1750	865	0	0	20
+dhfr	2	data/dhfr/Round2_Q15_C10_aa.aln	186	9029	0	9029	1310	620	0	0	20
+dhfr	3	data/dhfr/Round3_Q15_C10_aa.aln	186	6168	0	6168	2154	854	0	0	20
+dhfr	4	data/dhfr/Round4_Q15_C10_aa.aln	186	11213	0	11213	1826	925	0	0	20
+dhfr	5	data/dhfr/Round5_Q15_C10_aa.aln	186	6208	0	6208	2014	933	0	0	20
+dhfr	15	data/dhfr/Gen15_aa.aln	186	121654	0	121654	88972	23585	0	0	20
+pse1	10	data/pse1/Rnd10.fas	266	87230	365	86865	86865	0	0	365	20
+pse1	20	data/pse1/Rnd20_init.fas	266	72219	484	71735	61105	10630	0	408	20

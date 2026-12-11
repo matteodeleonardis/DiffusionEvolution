@@ -210,14 +210,47 @@ statistical null models:
 | `profile` | Independent sampling at each site from the observed, count-weighted amino-acid frequencies for each round. |
 | `site_mut` | Site-specific mutation probabilities estimated separately for each round; alternative amino acids are sampled uniformly. |
 
-The analysis compares experimental and random sequences through Hamming-distance
-distributions, projected means and covariances, variant likelihoods, and
-ancestor/trajectory-reconstruction likelihoods. It writes per-model figures
-beside the parameter files and run-level summaries, including:
+The random sequences are drawn once and cached in `data/random_samples/<data>/`;
+later runs always reuse them. An incomplete or mismatched cache stops the run with
+an error instead of being overwritten (pass `regenerate=true` to
+`rand_seq_analysis_<data>` to draw a new set on purpose).
 
-- `backward_ancestor_reconstruction_pvalue_<type>.txt`
-- `forward_ancestor_reconstruction_pvalue_<type>.txt`
-- `trajectory_reconstruction_pvalue_<type>.txt`
+The PCA is recomputed at analysis time, and the sign of each principal component
+can differ from the one used in training. The analysis therefore infers the signs
+of the training frame from the data (`infer_training_signs`) and prints the
+flipped components before computing any likelihood.
 
-The summary files contain dimension, time, and p-value columns, and have
-corresponding PNG plots. The random-sequence type appears in the output names.
+The analysis computes and saves everything and draws no figure; all figures can
+be rebuilt from the saved data. In `results/<data>/<run>/` it writes:
+
+- `rand_seq_analysis_<type>.jld2`: sequences, counts, Hamming distances from the
+  wild type, PCA coordinates and per-round PCA moments of experimental and random
+  sequences; for every model the OU log-likelihood of every variant at every round,
+  the trajectory-reconstruction scores, two Gaussian baselines in the same PCA
+  space (fitted on the training rounds, and on the held-out round itself), and the
+  fraction of each variant's mutations visible in the top-d PCs; the profile-HMM
+  score of every variant and its number of mutations never seen in the pHMM
+  training rounds. See `rand_seq_analysis_core` in
+  `src/analysis/rand_seq_analysis_core.jl` for the full list of fields.
+- `rand_seq_summary_<type>.tsv`: one row per model with one-sided Mann-Whitney
+  p-values and AUCs (probability that an experimental variant scores higher than
+  a random one) for the OU model, the two Gaussian baselines, the profile HMM and
+  the trajectory reconstruction from each earlier round.
+- `trajectory_reconstruction_pvalue_<type>.txt`: dimension, time and p-value
+  columns, as before.
+
+The profile HMM (fitted on every round but the last) is saved in `results/pHMM/`
+with its scores and p-value.
+
+To draw the figures from the saved file (Hamming distances, per-round OU
+likelihoods, trajectory reconstruction, PCA moments, p-values and AUC vs d, and
+the OU vs pHMM diagnostics), run:
+
+```bash
+julia scripts/figures/rand_seq_analysis_plots.jl results/mdhfr/run_example/rand_seq_analysis_uniform.jld2
+```
+
+Several files can be given at once; `--models 10,100` restricts the per-model
+figures, `--moments 50,100` chooses the dimensions of the PCA moment comparison
+(default: the largest d), and `--outdir DIR` changes the output folder (default:
+`rand_seq_figures_<type>/` next to the file).

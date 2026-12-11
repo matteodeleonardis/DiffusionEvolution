@@ -1,0 +1,3 @@
+[deps]
+BioSeqInt = "576b2be1-a97f-46b2-8c3d-3d276b5e41b2"
+FastaIO = "a0c94c4b-ebed-5953-b5fc-82fe598ac79f"
