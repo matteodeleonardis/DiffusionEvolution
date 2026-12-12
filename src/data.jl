@@ -270,9 +270,41 @@ function project_data(file_nat, file_wt, file_rounds; weight, maxoutdim, whiten,
 end
 
 
-function process_data(file_nat, file_wt, file_rounds, times; whiten, weight=false, d, extreme=false)
+"""
+    process_data(file_nat, file_wt, file_rounds, times; whiten, weight, d, extreme, cache=nothing)
+
+Project the round sequences on the PCA of the natural sequences and collect them as a
+`Data` with its sufficient statistics.
+
+With `cache` set to the path of a file written by `build_pca_cache`, the PCA and the
+projected coordinates are read from it instead of being recomputed, as long as the cache
+was built from the same files and settings and for a `d_max ≥ d` (`pca_cache_key`). This
+is what makes a sweep over many `d` cheap: `fit(PCA, ...)` costs the same ~11 s whatever
+`d` is (it eigendecomposes the full 21L × 21L covariance and truncates afterwards), and
+the top-`d` projection of a `d_max` fit is bit-identical to a fit made at `d` — see the
+"PCA cache" testset. Parsing the round alignments (~3 s) is saved too.
+
+`process_data` never writes the cache: `build_pca_cache` does, once, before the jobs
+start, so that parallel jobs cannot race. A missing, stale or too small cache is simply
+ignored and everything is recomputed, with a message.
+
+`extreme=true` is never cached: it uses the *last* principal components, so it needs the
+full-rank projection, which a `d_max` truncation does not hold.
+"""
+function process_data(file_nat, file_wt, file_rounds, times; whiten, weight=false, d, extreme=false,
+        cache=nothing)
 
     @assert length(file_rounds) == length(times) "Error: # of rounds and # of times must be equal. ($(length(file_rounds)) != $(length(times)))"
+
+    if !isnothing(cache) && !extreme
+        hit = load_pca_cache(cache, pca_cache_key(file_nat, file_wt, file_rounds;
+            weight=weight, whiten=whiten), d)
+        if !isnothing(hit)
+            println("PCA cache hit: ", cache, " (d = ", d, " of d_max = ", hit.d_max, ")")
+            return collect_data(hit.x_wt, hit.x_variants, hit.counts, times), hit.pca
+        end
+    end
+
     Z, w, wt = read_fasta(file_rounds, file_wt)
     A = 21
     L = length(wt)
@@ -296,4 +328,110 @@ end
 function data_entropy(data)
 
     return [-sum(x-> x==0.0 ? 0.0 : x*log(x), r.w) for r in data.round]
+end
+
+# ---------------------------------------------------------------------------
+# cache of the PCA and of the projected coordinates, shared by the fits at every d
+# ---------------------------------------------------------------------------
+
+const PCA_CACHE_VERSION = 1
+const PCA_CACHE_CHUNK = 50      # coordinates are stored in blocks of this many dimensions
+
+"""
+    file_fingerprint(path)
+
+Path, size and modification time of `path`: what a cache is keyed on, so that editing or
+replacing an alignment invalidates it.
+"""
+file_fingerprint(path) = (path=abspath(path), size=filesize(path), mtime=mtime(path))
+
+"""
+    pca_cache_key(file_nat, file_wt, file_rounds; weight, whiten)
+
+Everything the cached coordinates depend on, except `d`: the input files, and the options
+of `compute_pca` / `apply_pca`. `d` is deliberately *not* part of the key — a cache built
+for `d_max` serves every `d ≤ d_max`.
+"""
+pca_cache_key(file_nat, file_wt, file_rounds; weight, whiten) =
+    (version=PCA_CACHE_VERSION, nat=file_fingerprint(file_nat), wt=file_fingerprint(file_wt),
+        rounds=[file_fingerprint(f) for f in file_rounds], weight=weight, whiten=whiten)
+
+"""
+    build_pca_cache(path, file_nat, file_wt, file_rounds; d_max, weight=false, whiten=false)
+
+Compute the PCA of the natural sequences at `maxoutdim = d_max`, project the round
+variants and the wild type on it, and write everything to `path` (atomically):
+
+- `mean`, `proj`, `prinvars`, `tvar`: the pieces a truncated `PCA` is rebuilt from
+- `x_wt`, `counts`: the wild-type coordinates and the per-round counts
+- `coords_k`: the variant coordinates, in blocks of `PCA_CACHE_CHUNK` dimensions, so that
+  a fit at small `d` reads only the rows it needs instead of the whole `d_max × M` matrix
+
+Returns the path. Run once per (data set, set of rounds) before the fits start.
+"""
+function build_pca_cache(path, file_nat, file_wt, file_rounds; d_max::Int, weight=false, whiten=false)
+
+    key = pca_cache_key(file_nat, file_wt, file_rounds; weight=weight, whiten=whiten)
+    _, counts, _ = read_fasta(file_rounds, file_wt)
+    pca = compute_pca([file_nat], file_wt; weight=weight, maxoutdim=d_max)
+    x_variants = apply_pca(pca, file_rounds; whiten=whiten, d=d_max, extreme=false)
+    x_wt = apply_pca(pca, [file_wt]; whiten=whiten, d=d_max, extreme=false)
+
+    atomic_write(path) do tmp
+        JLD2.jldopen(tmp, "w") do f
+            f["key"] = key
+            f["d_max"] = d_max
+            f["chunk"] = PCA_CACHE_CHUNK
+            f["mean"] = pca.mean
+            f["proj"] = Matrix(pca.proj)
+            f["prinvars"] = principalvars(pca)
+            f["tvar"] = pca.tvar
+            f["x_wt"] = x_wt
+            f["counts"] = counts
+            for (k, lo) in enumerate(1:PCA_CACHE_CHUNK:d_max)
+                f["coords_$k"] = x_variants[lo:min(lo + PCA_CACHE_CHUNK - 1, d_max), :]
+            end
+        end
+    end
+
+    println("PCA cache written: ", path, " (d_max = ", d_max, ", ", size(x_variants, 2), " variants)")
+    return path
+end
+
+"""
+    load_pca_cache(path, key, d)
+
+Read the first `d` dimensions from the cache at `path`, or `nothing` (with a message) when
+the file is missing or unreadable, was built from other files or settings, or holds fewer
+than `d` dimensions. Returns `(pca, x_variants, x_wt, counts, d_max)` with `pca` the
+`d`-component PCA — the same object `fit(PCA, ...; maxoutdim=d)` would return, so
+`principalvars`, `tprinvar` (and with it the `ratio_tvar` of the saved model) and
+`proj[:, 1:d]` are all the `d` values, not the `d_max` ones.
+"""
+function load_pca_cache(path, key, d::Int)
+
+    isfile(path) || (println("No PCA cache at ", path, ": computing the PCA."); return nothing)
+
+    return try
+        JLD2.jldopen(path, "r") do f
+            if !isequal(f["key"], key)
+                println("PCA cache ", path, " was built from other files or settings: ignoring it.")
+                return nothing
+            end
+            d_max = f["d_max"]
+            if d > d_max
+                println("PCA cache ", path, " holds only ", d_max, " dimensions (d = ", d, "): ignoring it.")
+                return nothing
+            end
+            chunk = f["chunk"]
+            n_chunks = cld(d, chunk)
+            x_variants = reduce(vcat, (f["coords_$k"] for k in 1:n_chunks))[1:d, :]
+            prinvars = f["prinvars"][1:d]
+            pca = PCA(f["mean"], Matrix(f["proj"][:, 1:d]), prinvars, f["tvar"])
+            (pca=pca, x_variants=x_variants, x_wt=f["x_wt"][1:d], counts=f["counts"], d_max=d_max)
+        end
+    catch e
+        @warn "Could not read the PCA cache $path; computing the PCA." exception = e
+        nothing
+    end
 end

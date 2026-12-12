@@ -10,7 +10,7 @@ module DiffusionEvolution
     const log2pi = log(2.0*π)
 
     include("data.jl")
-    export collect_data, Data, data_entropy
+    export collect_data, Data, data_entropy, build_pca_cache
 
     include("parameters.jl")
     export which_par
@@ -118,7 +118,7 @@ module DiffusionEvolution
         opt_pkg::Symbol, initialize=:natural,  
         lambda=0.01, prior_J=0.0001, prior_theta=0.0001, prior_gamma=0.0001, epsilon_J=1.0e-9, epsilon_sigma=1.0e-12, d=1,
         lambda_relative::Bool=true, gamma_param::Symbol=:exp, n_restarts::Int=1, iterations::Int=5000,
-        checkpoint=nothing, checkpoint_every::Real=600.0, trace_every::Int=1,
+        checkpoint=nothing, checkpoint_every::Real=600.0, pca_cache=nothing, trace_every::Int=1,
 
         # optimization options for NLopt
         nlopt_alg=:LD_LBFGS,  
@@ -135,7 +135,7 @@ module DiffusionEvolution
         println("Whitening set to: ", whiten)
 
         data, pca = process_data(file_nat, file_wt, file_rounds, times; whiten=whiten, weight=weight,
-                                d=d, extreme=extreme)
+                                d=d, extreme=extreme, cache=pca_cache)
 
         # effective floor of the covariance (change 1)
         _, sigma_1 = fit_series(data, [1])
@@ -190,10 +190,10 @@ module DiffusionEvolution
     export learn
 
     include("analysis/train_and_analysis_dhfr.jl")
-    export run_analysis_dhfr
+    export run_analysis_dhfr, dhfr_files
 
     include("analysis/train_and_analysis_pse1.jl")
-    export run_analysis_pse1
+    export run_analysis_pse1, pse1_files
 
     include("analysis/plmdca_dhfr.jl")
     export run_plmdca_analysis_dhfr

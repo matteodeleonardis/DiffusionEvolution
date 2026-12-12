@@ -1,4 +1,24 @@
 """
+    dhfr_files(; lastout=false)
+
+`(file_nat, file_wt, input_files, times)` of the DHFR fits: the natural sequences, the
+wild type, the round alignments used for training and their generations. `lastout=true`
+drops the last experimental round (generation 15). The single definition used both by
+`run_analysis_dhfr` and by the PCA cache, so the two cannot drift apart.
+"""
+function dhfr_files(; lastout::Bool=false)
+    data_dir = joinpath(@__DIR__, "../../data")
+    file_wt = joinpath(data_dir, "dhfr/mDHFR.fasta")
+    all_files = [joinpath(data_dir, "dhfr/Round$(i)_Q15_C10_aa.aln") for i in 1:5]
+    push!(all_files, joinpath(data_dir, "dhfr/Gen15_aa.aln"))
+    all_times = [1, 2, 3, 4, 5, 15]            # must match all_files
+    file_nat = joinpath(data_dir, "dhfr/mDHFR_clean.fasta")
+    n = lastout ? length(all_files) - 1 : length(all_files)
+    return file_nat, file_wt, all_files[1:n], all_times[1:n]
+end
+
+
+"""
     run_analysis_dhfr(; d, opt_pkg, output_root, contacts_file, lastout=false, scores=!lastout, ...)
 
 Fit the OU model to the DHFR rounds and run the per-model analyses.
@@ -10,37 +30,16 @@ scores, PPV, contact plot); it defaults to `false` for a lastout run, which need
 only `.pars.jld2` / `.settings.jld2` for `random_seq_analysis`.
 """
 function run_analysis_dhfr(;d, opt_pkg, output_root, contacts_file, checkpoint_every=600.0,
-        lastout::Bool=false, scores::Bool=!lastout)
+        lastout::Bool=false, scores::Bool=!lastout, pca_cache=nothing)
     # d=2
     # opt_pkg=:Optim
     # output_root="/home/matteo/.julia/dev/DiffusionEvolution/analysis/test_results/test"
     # contacts_file="/home/matteo/Projects/mDHFR/contacts_prediction/contact_map.npy"
 
-    data_dir = joinpath(@__DIR__, "../../data")
-
-    # experiment data
-    file0 = joinpath(data_dir, "dhfr/mDHFR.fasta")
-    file1 = joinpath(data_dir, "dhfr/Round1_Q15_C10_aa.aln")
-    file2 = joinpath(data_dir, "dhfr/Round2_Q15_C10_aa.aln")
-    file3 = joinpath(data_dir, "dhfr/Round3_Q15_C10_aa.aln")
-    file4 = joinpath(data_dir, "dhfr/Round4_Q15_C10_aa.aln")
-    file5 = joinpath(data_dir, "dhfr/Round5_Q15_C10_aa.aln")
-    file15 = joinpath(data_dir, "dhfr/Gen15_aa.aln")
-
-    all_files = [file1, file2, file3, file4, file5, file15]
-    all_times = [1, 2, 3, 4, 5, 15]            # must match all_files
-
-    # lastout: drop the last experimental round (generation 15) from the training set
-    input_files = lastout ? all_files[1:end-1] : all_files
-    times       = lastout ? all_times[1:end-1] : all_times
+    file_nat, file0, input_files, times = dhfr_files(lastout=lastout)
 
     println(lastout ? "training on rounds $(times) (last round held out)" :
                       "training on rounds $(times) (full data set)")
-
-
-    # natural sequences
-    file_nat = joinpath(data_dir, "dhfr/mDHFR_clean.fasta")
-    #file_nat = file1
 
     #training
     lambda = 1.0e-2              # relative to the median round-1 per-PC variance (see lambda_relative)
@@ -68,6 +67,7 @@ function run_analysis_dhfr(;d, opt_pkg, output_root, contacts_file, checkpoint_e
         lambda=lambda, lambda_relative=lambda_relative, gamma_param=gamma_param,
         n_restarts=n_restarts, iterations=iterations, trace_every=trace_every,
         checkpoint=output_root * ".checkpoint.jld2", checkpoint_every=checkpoint_every,
+        pca_cache=pca_cache,
         epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma, stop_tol...)
 
     lambda_eff = DiffusionEvolution.lambda_eff(model_settings)   # floor actually used in the likelihood

@@ -53,6 +53,8 @@ TRAIN_JOBS=""
 ANALYSIS_JOBS=""
 THREADS_PER_JOB=""
 RESUME=0
+USE_PCA_CACHE=1
+KEEP_PCA_CACHE=0
 DRY_RUN=0
 LIST_ONLY=0
 
@@ -88,6 +90,10 @@ Options:
   --jobs N              parallel training jobs (default: cores / threads-per-job)
   --analysis-jobs N     parallel analysis jobs (default: 2; these are memory hungry)
   --threads-per-job N   BLAS/OpenMP threads per job (default: 2)
+  --no-pca-cache        do not share the PCA between the fits: every job recomputes it
+                        (the default builds results/<ds>/<run>/pca_cache.jld2 once per
+                        data set and variant, which saves ~20 s per job)
+  --keep-pca-cache      keep those cache files instead of deleting them after training
   --resume              skip finished trainings (<model>.done) and continue killed
                         ones from their <model>.checkpoint.jld2 (saved every 10 min)
   --dry-run             print what would run, run nothing
@@ -132,6 +138,8 @@ while [ $# -gt 0 ]; do
         --analysis-jobs)   ANALYSIS_JOBS="$2"; shift 2 ;;
         --threads-per-job) THREADS_PER_JOB="$2"; shift 2 ;;
         --resume)          RESUME=1; shift ;;
+        --keep-pca-cache)  KEEP_PCA_CACHE=1; shift ;;
+        --no-pca-cache)    USE_PCA_CACHE=0; shift ;;
         --dry-run)         DRY_RUN=1; shift ;;
         --list)            LIST_ONLY=1; shift ;;
         -h|--help)         usage; exit 0 ;;
@@ -206,6 +214,9 @@ model_prefix()   { [ "$1" = "dhfr" ] && echo "mdhfr_analysis_d" || echo "pse1_an
 train_script()   { [ "$1" = "dhfr" ] && echo "scripts/mdhfr/dhfr_analysis.jl" || echo "scripts/pse1/pse1_analysis.jl"; }
 # results directory of a training variant: <run-dir> for full, <run-dir>_lastout
 variant_dir()    { [ "$1" = "lastout" ] && echo "${RUN_DIR}_lastout" || echo "$RUN_DIR"; }
+# PCA cache shared by every dimension of one (data set, variant): the PCA of the natural
+# sequences costs the same whatever d is, so it is computed once before the fits start.
+pca_cache_file() { echo "$REPO_ROOT/results/$(results_subdir "$1")/$(variant_dir "$2")/pca_cache.jld2"; }
 
 STATUS_DIR=""   # set in main
 
@@ -258,6 +269,7 @@ run_job() {
         fi
         echo "[start] train $dataset $variant d=$d  -> $outdir"
         set +e
+        DE_PCA_CACHE="$(pca_cache_file "$dataset" "$variant")" \
         julia_run --project="$REPO_ROOT" "$REPO_ROOT/$(train_script "$dataset")" "$d" "$output_root" "$variant" \
             > "$outdir/stdout.log" 2> "$outdir/stderr.log"
         rc=$?
@@ -404,10 +416,37 @@ run_pool() {
 }
 
 STARTED_AT=$(date +%s)
+PCA_CACHES=()
 case " $STAGES " in
     *" train "*)
+        if [ "$USE_PCA_CACHE" = "1" ]; then
+            # one PCA per (data set, variant), at the largest dimension of the run; every
+            # fit with d <= d_max reads it (a stale or too small cache is ignored by the
+            # training script, which then computes the PCA itself)
+            d_max=0
+            for d in $DIMS; do [ "$d" -gt "$d_max" ] && d_max="$d"; done
+            echo "=== stage: PCA cache, d_max=$d_max ($(date)) ===" | tee -a "$RUN_LOG"
+            for ds in $DATASETS; do
+                for variant in $VARIANTS; do
+                    cache="$(pca_cache_file "$ds" "$variant")"
+                    PCA_CACHES+=("$cache")
+                    if [ "$RESUME" = "1" ] && [ -f "$cache" ]; then
+                        echo "[skip] PCA cache $cache exists" | tee -a "$RUN_LOG"
+                        continue
+                    fi
+                    mkdir -p "$(dirname "$cache")"
+                    if ! julia_run --project="$REPO_ROOT" "$REPO_ROOT/scripts/build_pca_cache.jl" \
+                            "$ds" "$variant" "$d_max" "$cache" 2>&1 | tee -a "$RUN_LOG"; then
+                        echo "[warn] could not build $cache; the fits will compute the PCA themselves" | tee -a "$RUN_LOG"
+                    fi
+                done
+            done
+        fi
         echo "=== stage: training ($(date)) ===" | tee -a "$RUN_LOG"
         run_pool "$TRAIN_JOBS" "${train_specs[@]}"
+        if [ "$KEEP_PCA_CACHE" != "1" ] && [ "${#PCA_CACHES[@]}" -gt 0 ]; then
+            rm -f "${PCA_CACHES[@]}"
+        fi
         ;;
 esac
 

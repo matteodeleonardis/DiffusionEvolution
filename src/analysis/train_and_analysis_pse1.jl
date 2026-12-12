@@ -1,4 +1,21 @@
 """
+    pse1_files(; lastout=false)
+
+`(file_nat, file_wt, input_files, times)` of the PSE1 fits, see `dhfr_files`.
+`lastout=true` drops the last experimental round (round 20).
+"""
+function pse1_files(; lastout::Bool=false)
+    data_dir = joinpath(@__DIR__, "../../data")
+    file_wt = joinpath(data_dir, "pse1/PSE1.fas")
+    all_files = [joinpath(data_dir, "pse1/Rnd10.fas"), joinpath(data_dir, "pse1/Rnd20_init.fas")]
+    all_times = [10, 20]                       # must match all_files
+    file_nat = joinpath(data_dir, "pse1/PSE1_clean.fasta")
+    n = lastout ? length(all_files) - 1 : length(all_files)
+    return file_nat, file_wt, all_files[1:n], all_times[1:n]
+end
+
+
+"""
     run_analysis_pse1(; d, opt_pkg, output_root, contacts_file, lastout=false, scores=!lastout, ...)
 
 Fit the OU model to the PSE1 rounds and run the per-model analyses.
@@ -10,33 +27,16 @@ scores, PPV, contact plot); it defaults to `false` for a lastout run, which need
 only `.pars.jld2` / `.settings.jld2` for `random_seq_analysis`.
 """
 function run_analysis_pse1(;d, opt_pkg, output_root, contacts_file, checkpoint_every=600.0,
-        lastout::Bool=false, scores::Bool=!lastout)
+        lastout::Bool=false, scores::Bool=!lastout, pca_cache=nothing)
     # d=2
     # opt_pkg=:Optim
     # output_root="/home/matteo/.julia/dev/DiffusionEvolution/analysis/test_results/test"
     # contacts_file="/home/matteo/Projects/mDHFR/contacts_prediction/contact_map.npy"
 
-    data_dir = joinpath(@__DIR__, "../../data")
-
-    # experiment data
-    file0 = joinpath(data_dir, "pse1/PSE1.fas")
-    file1 = joinpath(data_dir, "pse1/Rnd10.fas")
-    file2 = joinpath(data_dir, "pse1/Rnd20_init.fas")
-
-    all_files = [file1, file2]
-    all_times = [10, 20]                       # must match all_files
-
-    # lastout: drop the last experimental round (round 20) from the training set
-    input_files = lastout ? all_files[1:end-1] : all_files
-    times       = lastout ? all_times[1:end-1] : all_times
+    file_nat, file0, input_files, times = pse1_files(lastout=lastout)
 
     println(lastout ? "training on rounds $(times) (last round held out)" :
                       "training on rounds $(times) (full data set)")
-
-
-    # natural sequences
-    file_nat = joinpath(data_dir, "pse1/PSE1_clean.fasta")
-    #file_nat = file1
 
     #training
     lambda = 1.0e-2              # relative to the median round-1 per-PC variance (see lambda_relative)
@@ -64,6 +64,7 @@ function run_analysis_pse1(;d, opt_pkg, output_root, contacts_file, checkpoint_e
         lambda=lambda, lambda_relative=lambda_relative, gamma_param=gamma_param,
         n_restarts=n_restarts, iterations=iterations, trace_every=trace_every,
         checkpoint=output_root * ".checkpoint.jld2", checkpoint_every=checkpoint_every,
+        pca_cache=pca_cache,
         epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma, stop_tol...)
 
     lambda_eff = DiffusionEvolution.lambda_eff(model_settings)   # floor actually used in the likelihood

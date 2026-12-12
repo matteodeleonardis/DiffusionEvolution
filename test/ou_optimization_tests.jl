@@ -115,6 +115,55 @@ end
         end
     end
 
+    @testset "PCA cache: same data and same PCA as recomputing" begin
+        rng = MersenneTwister(5)
+        aa = collect("ACDEFGHIKLMNPQRSTVWY")
+        L, d_max = 8, 5
+        seqs(n) = [String(rand(rng, aa, L)) for _ in 1:n]
+        mktempdir() do dir
+            write_fasta(path, ss) = open(path, "w") do io
+                for (i, x) in enumerate(ss); println(io, ">s$i"); println(io, x); end
+            end
+            file_nat = joinpath(dir, "nat.fasta"); write_fasta(file_nat, seqs(120))
+            file_wt = joinpath(dir, "wt.fasta");  write_fasta(file_wt, seqs(1))
+            rounds = [joinpath(dir, "r1.fasta"), joinpath(dir, "r2.fasta")]
+            write_fasta(rounds[1], seqs(40)); write_fasta(rounds[2], seqs(40))
+            times = [1, 2]
+            cache = joinpath(dir, "pca_cache.jld2")
+
+            DE.build_pca_cache(cache, file_nat, file_wt, rounds; d_max=d_max)
+            @test isfile(cache)
+
+            for d in (2, 3, d_max)
+                ref, pca_ref = DE.process_data(file_nat, file_wt, rounds, times; whiten=false, d=d)
+                got, pca_got = DE.process_data(file_nat, file_wt, rounds, times; whiten=false, d=d, cache=cache)
+                @test got.d == d && got.M == ref.M && got.x0 ≈ ref.x0
+                @test all(got.round[t].x ≈ ref.round[t].x for t in eachindex(times))
+                @test all(got.round[t].w == ref.round[t].w for t in eachindex(times))
+                @test all(got.stats[t].C ≈ ref.stats[t].C for t in eachindex(times))
+                # the rebuilt PCA is the d-component one, not the d_max one
+                @test size(DE.projection(pca_got)) == size(DE.projection(pca_ref))
+                @test DE.projection(pca_got) ≈ DE.projection(pca_ref)
+                @test DE.principalvars(pca_got) ≈ DE.principalvars(pca_ref)
+                @test pca_got.tvar ≈ pca_ref.tvar
+                @test pca_got.tprinvar ≈ pca_ref.tprinvar          # ratio_tvar of the saved model
+                @test DE.natural_variances(pca_got, d) ≈ DE.natural_variances(pca_ref, d)
+            end
+
+            # a cache that is too small, or built from other files, is ignored
+            _, pca_big = DE.process_data(file_nat, file_wt, rounds, times; whiten=false, d=d_max + 1, cache=cache)
+            @test size(DE.projection(pca_big), 2) == d_max + 1
+            write_fasta(rounds[2], seqs(40))        # same name, different content
+            ref2, _ = DE.process_data(file_nat, file_wt, rounds, times; whiten=false, d=2)
+            got2, _ = DE.process_data(file_nat, file_wt, rounds, times; whiten=false, d=2, cache=cache)
+            @test got2.round[2].x ≈ ref2.round[2].x
+            # a missing cache is not an error
+            rm(cache)
+            got3, _ = DE.process_data(file_nat, file_wt, rounds, times; whiten=false, d=2, cache=cache)
+            @test got3.round[1].x ≈ ref2.round[1].x
+        end
+    end
+
     @testset "gamma parametrization and settings fallbacks" begin
         d = 2
         x = zeros(DE.npars_gamma(d))
