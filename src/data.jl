@@ -3,6 +3,52 @@ struct Sample
     w::Vector{Float64}
 end
 
+
+"""
+    RoundStats(sample, x0)
+
+Sufficient statistics of one round for the Gaussian data term of `ou_data_term`:
+
+    wsum = Σ_s w_s                       (1 for normalized weights)
+    m    = Σ_s w_s (x_s - x0)
+    C    = Σ_s w_s (x_s - x0)(x_s - x0)'
+
+The likelihood depends on the samples only through these: for any mean μ,
+
+    Σ_s w_s (x_s - μ)(x_s - μ)' = C - m a' - a m' + wsum a a',    a = μ - x0,
+
+so one objective/gradient evaluation costs O(d³) per round instead of O(d²M), whatever
+the number of samples M. The statistics are taken about `x0` (not about the origin) so
+that the cancellation in that identity is harmless: every round sits close to the wild
+type, and `a` is small.
+
+They are built once per `Data` (see the `Data` constructor) over the columns with a
+non-zero weight only, in blocks, so that no d×M temporary is ever materialized.
+"""
+struct RoundStats
+    m::Vector{Float64}
+    C::Matrix{Float64}
+    wsum::Float64
+end
+
+function RoundStats(s::Sample, x0::Vector{Float64}; blocksize::Int=4096)
+    d = size(s.x, 1)
+    idx = findall(!iszero, s.w)
+    m = zeros(d)
+    C = zeros(d, d)
+    wsum = 0.0
+    for lo in 1:blocksize:length(idx)
+        cols = idx[lo:min(lo + blocksize - 1, length(idx))]
+        Y = s.x[:, cols] .- x0
+        w = s.w[cols]
+        mul!(m, Y, w, 1.0, 1.0)             # m += Y*w
+        mul!(C, Y .* w', Y', 1.0, 1.0)      # C += Y*diag(w)*Y'
+        wsum += sum(w)
+    end
+    return RoundStats(m, 0.5 .* (C .+ C'), wsum)
+end
+
+
 struct Data
 
     x0::Vector{Float64}
@@ -10,7 +56,18 @@ struct Data
     time::Vector{Int} #[t1, ..., tN] we assume t0=0
     M::Int #number of samples
     d::Int
+    stats::Vector{RoundStats} #sufficient statistics of each round, see RoundStats
 end
+
+"""
+    Data(x0, round, time, M, d)
+
+Build the sufficient statistics of every round (`RoundStats`) and keep them with the
+samples. Always construct a `Data` this way: the six-field constructor does not check
+that `stats` matches `round`.
+"""
+Data(x0::Vector{Float64}, round::Vector{Sample}, time::Vector{Int}, M::Int, d::Int) =
+    Data(x0, round, time, M, d, [RoundStats(r, x0) for r in round])
 
 function collect_data(x0::Vector{Float64}, coordinates::Array{Float64, 3}, counts::Matrix, time::Vector{Int})
 

@@ -1,6 +1,6 @@
 module DiffusionEvolution
 
-    using LinearAlgebra, Flux, NLopt, StatsBase, Optim, Distributions, FastaIO, BioSeqInt, MultivariateStats, PlmDCA, NPZ, Random, JLD2
+    using LinearAlgebra, Flux, NLopt, StatsBase, Optim, Distributions, FastaIO, BioSeqInt, MultivariateStats, PlmDCA, NPZ, Random, JLD2, Zygote
     using PyPlot, PottsGauge, LogExpFunctions, DelimitedFiles, Printf, NLSolversBase, ArgParse, HypothesisTests
 
     import PyPlot.subplots
@@ -118,7 +118,7 @@ module DiffusionEvolution
         opt_pkg::Symbol, initialize=:natural,  
         lambda=0.01, prior_J=0.0001, prior_theta=0.0001, prior_gamma=0.0001, epsilon_J=1.0e-9, epsilon_sigma=1.0e-12, d=1,
         lambda_relative::Bool=true, gamma_param::Symbol=:exp, n_restarts::Int=1, iterations::Int=5000,
-        checkpoint=nothing, checkpoint_every::Real=600.0,
+        checkpoint=nothing, checkpoint_every::Real=600.0, trace_every::Int=1,
 
         # optimization options for NLopt
         nlopt_alg=:LD_LBFGS,  
@@ -164,13 +164,13 @@ module DiffusionEvolution
                     epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma, 
                     gamma_param=gamma_param, gamma_init=gamma_min_empirical, nat_var=nat_var,
                     n_restarts=n_restarts, iterations=iterations,
-                    checkpoint=checkpoint, checkpoint_every=checkpoint_every,
+                    checkpoint=checkpoint, checkpoint_every=checkpoint_every, trace_every=trace_every,
                     alg=optim_alg, stop_tol...)
             else
                 results, info = learn_fixed_optim(data; initialize=initialize, 
                     lambda=lambda_eff, prior_J=prior_J, prior_theta=prior_theta,
                     epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma, nat_var=nat_var, iterations=iterations,
-                    checkpoint=checkpoint, checkpoint_every=checkpoint_every,
+                    checkpoint=checkpoint, checkpoint_every=checkpoint_every, trace_every=trace_every,
                     alg=optim_alg, stop_tol...)
             end
         end

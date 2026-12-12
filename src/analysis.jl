@@ -356,3 +356,32 @@ function write_optimization_log(path; results, info, model_settings, data, gamma
     end
     return warnings
 end
+
+
+"""
+    write_optimization_trace(path_root, trace)
+
+Write the per-iteration record of an Optim fit (`info.trace`, see `optimize_checkpointed`)
+as a tab-separated table `<path_root>.trace.tsv`: one row per L-BFGS iteration with the
+restart, the iteration, the objective, `g_norm` = max |∂f/∂x| (the quantity `g_abstol` is
+compared with), γ and the seconds since the start of this session. Plot it with whatever
+you like; nothing is plotted here.
+
+The trace is what the optimizer saw: the first row is the initial point, and a fit resumed
+from a checkpoint continues the trace of the earlier session (its `seconds` restart from 0
+at each resume).
+"""
+function write_optimization_trace(path_root, trace; gamma::Bool=true)
+
+    isempty(trace) && return nothing
+
+    open(path_root * ".trace.tsv", "w") do io
+        println(io, "restart\titeration\tobjective\tg_norm\tgamma\tseconds")
+        for e in trace
+            println(io, get(e, :restart, 1), "\t", e.iteration, "\t", e.value, "\t", e.g_norm,
+                "\t", e.gamma, "\t", e.seconds)
+        end
+    end
+
+    return path_root * ".trace.tsv"
+end

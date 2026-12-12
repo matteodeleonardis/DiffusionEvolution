@@ -24,18 +24,10 @@ floor of the covariance, `(1-λ)Σ_OU + λI` (`lambda_eff`). `gamma_param` selec
 function log_likelihood_gamma(x::Pars,  data::Data, λ::Float64, prior_J::Float64, prior_theta::Float64, 
     prior_γ::Float64, ϵ_J::Float64, ϵ_Σ::Float64; gamma_param::Symbol=:logistic)
 
-    ll = 0.0
     J = compute_J(x, data.d, ϵ_J)
     θ = compute_theta(x, data.d)
     γ = get_gamma(x, data.d; param=gamma_param)
-    for t in eachindex(data.round)
-        μ, Σ = compute_parameters(J, θ, γ, data.time[t], data.x0, data.d, λ, ϵ_Σ)
-        C = cholesky(Σ)
-        ll += (2*sum(log, diag(C.U)) + data.d*log2pi)/data.d
-        x_μ = data.round[t].x .- μ
-        inv_Σ_x = C \ x_μ
-        ll += sum((data.round[t].w' .* x_μ) .* inv_Σ_x)/data.d
-    end
+    ll = ou_data_term(J, θ, γ, data, λ, ϵ_Σ)
 
 
     if prior_J > 0.0
@@ -55,17 +47,9 @@ end
 function log_likelihood_fixed(x::Pars,  data::Data, λ::Float64, prior_J::Float64, prior_theta::Float64, 
     ϵ_J::Float64, ϵ_Σ::Float64)
 
-    ll = 0.0
     J = compute_J(x, data.d, ϵ_J)
     θ = compute_theta(x, data.d)
-    for t in eachindex(data.round)
-        μ, Σ = compute_parameters(J, θ, 1.0, data.time[t], data.x0, data.d, λ, ϵ_Σ)
-        C = cholesky(Σ)
-        ll += (2*sum(log, diag(C.U)) + data.d*log2pi)/data.d
-        x_μ = data.round[t].x .- μ
-        inv_Σ_x = C \ x_μ
-        ll += sum((data.round[t].w' .* x_μ) .* inv_Σ_x)/data.d
-    end
+    ll = ou_data_term(J, θ, 1.0, data, λ, ϵ_Σ)
 
 
     if prior_J > 0.0
@@ -186,21 +170,43 @@ save_checkpoint(path; kw...) =
     atomic_write(tmp -> JLD2.jldsave(tmp; version=CHECKPOINT_VERSION, kw...), path)
 
 """
-    optimize_checkpointed(fg!, x0, alg; iterations, it_done=0, save=nothing, every=600.0, stop_tol...)
+    optimize_checkpointed(fg!, x0, alg; iterations, it_done=0, save=nothing, every=600.0,
+                          trace=nothing, trace_every=1, gamma_of=nothing, stop_tol...)
 
 `Optim.optimize` with at most `iterations - it_done` iterations (`it_done` iterations
 were already run in a previous session). If `save` is given, `save(x, it)` is called
 with the current iterate and the total iteration count at most every `every` seconds.
 Only the iterate is kept: a resumed L-BFGS starts with an empty curvature memory.
+
+If `trace` is a vector, one `(iteration, value, g_norm, gamma, seconds)` entry every
+`trace_every` L-BFGS iterations is appended to it: `trace_every = 1` (the default) records
+every iteration, `10` every tenth one. The initial point and the last iteration are always
+recorded, whatever `trace_every` is. `gamma_of(x)` gives the γ of an iterate; without it, γ
+is `NaN`. The entries are appended to whatever `trace` already holds, so a fit resumed from
+a checkpoint continues the trace of the earlier session.
+
 Returns the result and the total number of iterations.
 """
 function optimize_checkpointed(fg!, x0, alg; iterations::Int, it_done::Int=0, save=nothing,
-    every::Real=600.0, stop_tol...)
+    every::Real=600.0, trace=nothing, gamma_of=nothing, trace_extra::NamedTuple=(;),
+    trace_every::Int=1, stop_tol...)
 
+    @assert trace_every >= 1 "trace_every must be >= 1"
     last_save = time()
+    t_start = time()
     n_calls = 0
+    last_traced = -1
+    record!(it, f, g_norm, x) = push!(trace, merge(trace_extra,
+        (iteration=it, value=f, g_norm=g_norm,
+         gamma=isnothing(gamma_of) ? NaN : gamma_of(x), seconds=time() - t_start)))
     function callback(state)
         n_calls += 1   # the first call is for the initial state (iteration 0)
+        it = it_done + n_calls - 1
+        if !isnothing(trace) && (n_calls == 1 || (it % trace_every) == 0)
+            # the callback sees the solver state (e.g. LBFGSState): f_x / g_x, not value / g_norm
+            record!(it, state.f_x, maximum(abs, state.g_x), state.x)
+            last_traced = it
+        end
         if !isnothing(save) && time() - last_save >= every
             save(copy(state.x), it_done + n_calls - 1)
             last_save = time()
@@ -209,7 +215,12 @@ function optimize_checkpointed(fg!, x0, alg; iterations::Int, it_done::Int=0, sa
     end
     options = Optim.Options(; iterations=max(iterations - it_done, 0), callback=callback, stop_tol...)
     res = Optim.optimize(NLSolversBase.only_fg!(fg!), x0, alg, options)
-    return res, it_done + Optim.iterations(res)
+    it_tot = it_done + Optim.iterations(res)
+    # the fit stops between two recorded iterations unless trace_every == 1: keep the last point
+    if !isnothing(trace) && last_traced != it_tot
+        record!(it_tot, Optim.minimum(res), Optim.g_residual(res), Optim.minimizer(res))
+    end
+    return res, it_tot
 end
 
 
@@ -237,6 +248,9 @@ Initialization (`initialize`):
 With `n_restarts > 1` the fit is repeated from γ_init scaled by `restart_factors`
 (same J, θ) and the run with the lowest objective is returned.
 
+`trace_every` controls how often the objective is recorded in `info.trace` (1 = every
+L-BFGS iteration, the default; 10 = every tenth; the first and last are always recorded).
+
 Checkpointing: with `checkpoint` set to a file path, the current iterate is saved there
 every `checkpoint_every` seconds and after each restart. If the file exists when the fit
 starts, and it was written by the same fit (same settings and initial vector), the
@@ -251,7 +265,8 @@ checkpoint was resumed from).
 function learn_gamma_optim(data::Data; x0=randn(npars_gamma(data.d)), initialize=:natural,
     alg=Optim.LBFGS(), lambda=0.0, prior_J=0.0, prior_theta=0.0, prior_gamma=0.0, 
     epsilon_J=0.0, epsilon_sigma=0.0, gamma_param::Symbol=:exp, gamma_init=nothing, nat_var=nothing,
-    n_restarts::Int=1, iterations::Int=5000, checkpoint=nothing, checkpoint_every::Real=600.0, stop_tol...)
+    n_restarts::Int=1, iterations::Int=5000, checkpoint=nothing, checkpoint_every::Real=600.0,
+    trace_every::Int=1, stop_tol...)
 
     γ0 = isnothing(gamma_init) ? estimate_gamma(data) : gamma_init
     x_gamma_0 = gamma_to_x(γ0, gamma_param)
@@ -298,8 +313,11 @@ function learn_gamma_optim(data::Data; x0=randn(npars_gamma(data.d)), initialize
     done_x = isnothing(ck) ? Vector{Float64}[] : collect(Vector{Float64}, ck["done_x"])
     cur_x = isnothing(ck) ? nothing : ck["current_x"]
     cur_it = isnothing(ck) ? 0 : ck["current_iter"]
+    # objective per iteration; kept in the checkpoint so that a resumed fit continues it
+    trace = isnothing(ck) ? NamedTuple[] : collect(NamedTuple, get(ck, "trace", NamedTuple[]))
     save_ck(x, it) = save_checkpoint(checkpoint; key=ck_key, x_init=x_init, done_r=done_r, done_x=done_x,
-        current_x=x, current_iter=it)
+        current_x=x, current_iter=it, trace=trace)
+    gamma_of(x) = get_gamma(x, data.d; param=gamma_param)
 
     best, best_x, best_f = nothing, nothing, Inf
     restarts = NamedTuple[]
@@ -324,7 +342,9 @@ function learn_gamma_optim(data::Data; x0=randn(npars_gamma(data.d)), initialize
             xs[gamma_index(data.d)] = gamma_to_x(f * γ_start, gamma_param)
         end
         res, it_tot = optimize_checkpointed(fg!, xs, alg; iterations=iterations, it_done=it0,
-            save=isnothing(checkpoint) ? nothing : save_ck, every=checkpoint_every, stop_tol...)
+            save=isnothing(checkpoint) ? nothing : save_ck, every=checkpoint_every,
+            trace=trace, gamma_of=gamma_of, trace_extra=(restart=k,), trace_every=trace_every,
+            stop_tol...)
         γ_fin = get_gamma(Optim.minimizer(res), data.d; param=gamma_param)
         r = (factor=f, gamma_init=f * γ_start, objective=Optim.minimum(res), gamma_final=γ_fin,
             converged=Optim.converged(res), iterations=it_tot)
@@ -347,14 +367,14 @@ function learn_gamma_optim(data::Data; x0=randn(npars_gamma(data.d)), initialize
             Optim.Options(; iterations=iterations, stop_tol...))
     end
 
-    return best, (x_init=x_init, gamma_init=γ_start, restarts=restarts, resumed_at=resumed_at)
+    return best, (x_init=x_init, gamma_init=γ_start, restarts=restarts, resumed_at=resumed_at, trace=trace)
 end
 
 
 function learn_fixed_optim(data::Data; x0=randn(npars(data.d)), initialize=:natural,
     alg=Optim.LBFGS(), lambda=0.0, prior_J=0.0, prior_theta=0.0, 
     epsilon_J=0.0, epsilon_sigma=0.0, nat_var=nothing, iterations::Int=5000,
-    checkpoint=nothing, checkpoint_every::Real=600.0, stop_tol...)
+    checkpoint=nothing, checkpoint_every::Real=600.0, trace_every::Int=1, stop_tol...)
 
     if initialize === :natural
         @assert !isnothing(nat_var) "initialize=:natural needs the natural-sequence PCA variances (nat_var)"
@@ -384,14 +404,16 @@ function learn_fixed_optim(data::Data; x0=randn(npars(data.d)), initialize=:natu
     resume = !isnothing(ck) && !isnothing(ck["current_x"])
     xs, it0 = resume ? (copy(ck["current_x"]), ck["current_iter"]) : (copy(x_init), 0)
     resume && println("resuming from checkpoint at iteration $it0")
+    trace = isnothing(ck) ? NamedTuple[] : collect(NamedTuple, get(ck, "trace", NamedTuple[]))
     save_ck(x, it) = save_checkpoint(checkpoint; key=ck_key, x_init=x_init, done_r=NamedTuple[],
-        done_x=Vector{Float64}[], current_x=x, current_iter=it)
+        done_x=Vector{Float64}[], current_x=x, current_iter=it, trace=trace)
 
     res, _ = optimize_checkpointed(fg!, xs, alg; iterations=iterations, it_done=it0,
-        save=isnothing(checkpoint) ? nothing : save_ck, every=checkpoint_every, stop_tol...)
+        save=isnothing(checkpoint) ? nothing : save_ck, every=checkpoint_every,
+        trace=trace, trace_extra=(restart=1,), trace_every=trace_every, stop_tol...)
 
     return res, (x_init=x_init, gamma_init=NaN, restarts=NamedTuple[],
-        resumed_at=resume ? (restart=1, iteration=it0) : nothing)
+        resumed_at=resume ? (restart=1, iteration=it0) : nothing, trace=trace)
 end
 
 

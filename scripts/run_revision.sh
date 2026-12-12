@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 #
-# Run the full DiffusionEvolution pipeline (training + every downstream analysis)
-# for both data sets into a single results directory, by default "run_revision".
+# Run the full DiffusionEvolution pipeline for both data sets:
+#   * "full"    models trained on every experimental round, with every downstream
+#               analysis            -> results/{mdhfr,pse1}/run_revision/
+#   * "lastout" models trained without the last experimental round, used only for
+#               random_seq_analysis -> results/{mdhfr,pse1}/run_revision_lastout/
 #
 # The script is self-contained and machine independent: it finds the repository
 # from its own location, uses only `julia`, bash and xargs (no tmux), and runs the
@@ -27,14 +30,20 @@ set -euo pipefail
 # defaults
 # ---------------------------------------------------------------------------
 RUN_DIR_DEFAULT="run_revision"
-DIMS_DEFAULT="10 25 50 75 100 125 150 175 200 225 250 275 300"
+DIMS_DEFAULT="10 25 50 75 100 125 150 175 200 225 250 275 300 325 350 400 450 500 550 600"
 DATASETS_DEFAULT="dhfr pse1"
 CONTROLS_DEFAULT="uniform profile site_mut"
 # plmdca --gamma: "yes" if gamma was learned (it is, in the revision), so that the
 # gamma summary plot is produced; "no" skips it.
 GAMMA_DEFAULT="yes"
 
+VARIANTS_DEFAULT="full lastout"
+# analyses run on the lastout models (they have no contact scores, so only the
+# random-sequence / trajectory analysis applies)
+LASTOUT_ANALYSES="random_seq_analysis"
+
 RUN_DIR="$RUN_DIR_DEFAULT"
+VARIANTS="$VARIANTS_DEFAULT"
 DIMS="$DIMS_DEFAULT"
 DATASETS="$DATASETS_DEFAULT"
 CONTROLS="$CONTROLS_DEFAULT"
@@ -51,14 +60,23 @@ usage() {
     cat <<'EOF'
 Usage: bash scripts/run_revision.sh [options]
 
-Runs, for every data set and latent dimension:
+Runs, for every data set, latent dimension and training variant:
   stage "train"     the OU model fit + contact scores   (one job per dimension,
                     run in parallel; results/<ds>/<run>/<ds>_analysis_d_<d>/)
   stage "analysis"  plmdca, low_rank_mf, evcouplings, J_divergence and
                     random_seq_analysis (one run per random control)
 
+Two training variants, each with its own results directory:
+  full     every experimental round        -> results/<ds>/<run-dir>/
+           all the analyses
+  lastout  last experimental round held out -> results/<ds>/<run-dir>_lastout/
+           random_seq_analysis only; the Potts tensors / contact scores are not
+           computed for these models, since nothing downstream uses them
+
 Options:
-  --run-dir NAME        results subdirectory (default: run_revision)
+  --run-dir NAME        results subdirectory (default: run_revision; the lastout
+                        models go to <run-dir>_lastout)
+  --variants "full lastout"   which training variants to run (default: both)
   --dims "10 25 ..."    latent dimensions (default: 10 25 50 ... 300)
   --datasets "dhfr pse1"  which data sets (default: both)
   --stages "train analysis"   which stages to run (default: both)
@@ -81,7 +99,7 @@ Environment:
               A shim is put first on PATH so the Julia subprocesses that the CLI
               starts use it too. Default: julia
 
-Everything is written under results/<mdhfr|pse1>/<run-dir>/; existing runs are
+Everything is written under results/<mdhfr|pse1>/<run-dir>[_lastout]/; existing runs are
 never overwritten unless you pass the same --run-dir again. Per-job output is in
 <job dir>/stdout.log and stderr.log, and a run log in results/<run-dir>.log.
 EOF
@@ -103,6 +121,7 @@ fi
 while [ $# -gt 0 ]; do
     case "$1" in
         --run-dir)         RUN_DIR="$2"; shift 2 ;;
+        --variants)        VARIANTS="$2"; shift 2 ;;
         --dims)            DIMS="$2"; shift 2 ;;
         --datasets)        DATASETS="$2"; shift 2 ;;
         --stages)          STAGES="$2"; shift 2 ;;
@@ -121,6 +140,9 @@ while [ $# -gt 0 ]; do
 done
 
 case "$GAMMA" in yes|no) ;; *) echo "--gamma must be yes or no" >&2; exit 2 ;; esac
+for v in $VARIANTS; do
+    case "$v" in full|lastout) ;; *) echo "--variants must be full and/or lastout" >&2; exit 2 ;; esac
+done
 
 # ---------------------------------------------------------------------------
 # repository, julia, cores
@@ -182,18 +204,23 @@ results_subdir() { [ "$1" = "dhfr" ] && echo "mdhfr" || echo "$1"; }
 # file prefix of a model directory
 model_prefix()   { [ "$1" = "dhfr" ] && echo "mdhfr_analysis_d" || echo "pse1_analysis_d"; }
 train_script()   { [ "$1" = "dhfr" ] && echo "scripts/mdhfr/dhfr_analysis.jl" || echo "scripts/pse1/pse1_analysis.jl"; }
+# results directory of a training variant: <run-dir> for full, <run-dir>_lastout
+variant_dir()    { [ "$1" = "lastout" ] && echo "${RUN_DIR}_lastout" || echo "$RUN_DIR"; }
 
 STATUS_DIR=""   # set in main
 
 # ---------------------------------------------------------------------------
 # internal job runner: executed by xargs as  "$0" __job <spec>
-#   spec = train:<dataset>:<d>
-#          analysis:<dataset>:<task>[:<control>]
+#   spec = train:<dataset>:<variant>:<d>
+#          analysis:<dataset>:<variant>:<task>[:<control>]
+#   variant = full | lastout
 # ---------------------------------------------------------------------------
 run_job() {
     local spec="$1"
-    local kind dataset rest
-    IFS=':' read -r kind dataset rest <<< "$spec"
+    local kind dataset variant rest
+    IFS=':' read -r kind dataset variant rest <<< "$spec"
+    local run_dir
+    run_dir="$(variant_dir "$variant")"
 
     export OMP_NUM_THREADS="$THREADS_PER_JOB"
     export OPENBLAS_NUM_THREADS="$THREADS_PER_JOB"
@@ -211,27 +238,27 @@ run_job() {
 
     if [ "$kind" = "train" ]; then
         local d="$rest"
-        local outdir="$REPO_ROOT/results/$sub/$RUN_DIR/${prefix}_${d}"
+        local outdir="$REPO_ROOT/results/$sub/$run_dir/${prefix}_${d}"
         local output_root="$outdir/${prefix}_${d}"
         mkdir -p "$outdir"
         if [ "$RESUME" = "1" ]; then
-            # finished = .done written as the last step of the training script; runs made
-            # before the .done marker existed count as finished when their last output
-            # (the contact plot) exists and no checkpoint is left over
-            if [ -f "${output_root}.done" ] || { [ -f "${output_root}.pars.jld2" ] && \
+            # finished = .done written as the last step of the training script; full runs
+            # made before the .done marker existed count as finished when their last
+            # output (the contact plot) exists and no checkpoint is left over
+            if [ -f "${output_root}.done" ] || { [ "$variant" = "full" ] && [ -f "${output_root}.pars.jld2" ] && \
                     [ -f "${output_root}.contact.png" ] && [ ! -f "${output_root}.checkpoint.jld2" ]; }; then
-                echo "[skip] $dataset d=$d already trained"
+                echo "[skip] $dataset $variant d=$d already trained"
                 echo "SKIPPED $spec 0" > "$status_file"
                 return 0
             fi
-            [ -f "${output_root}.checkpoint.jld2" ] && echo "[resume] $dataset d=$d from ${output_root}.checkpoint.jld2"
+            [ -f "${output_root}.checkpoint.jld2" ] && echo "[resume] $dataset $variant d=$d from ${output_root}.checkpoint.jld2"
         else
             # a fresh run must not pick up the checkpoint of an earlier, killed run
             rm -f "${output_root}.checkpoint.jld2" "${output_root}.done"
         fi
-        echo "[start] train $dataset d=$d  -> $outdir"
+        echo "[start] train $dataset $variant d=$d  -> $outdir"
         set +e
-        julia_run --project="$REPO_ROOT" "$REPO_ROOT/$(train_script "$dataset")" "$d" "$output_root" \
+        julia_run --project="$REPO_ROOT" "$REPO_ROOT/$(train_script "$dataset")" "$d" "$output_root" "$variant" \
             > "$outdir/stdout.log" 2> "$outdir/stderr.log"
         rc=$?
         set -e
@@ -240,22 +267,22 @@ run_job() {
         task="${rest%%:*}"
         control="${rest#*:}"
         [ "$control" = "$task" ] && control=""
-        logdir="$REPO_ROOT/results/$sub/$RUN_DIR/logs"
+        logdir="$REPO_ROOT/results/$sub/$run_dir/logs"
         mkdir -p "$logdir"
         local logbase="$logdir/${task}${control:+_$control}"
-        echo "[start] $task $dataset ${control:+($control)}"
+        echo "[start] $task $dataset $variant ${control:+($control)}"
         set +e
         if [ "$task" = "random_seq_analysis" ]; then
             julia_run --project="$REPO_ROOT" "$REPO_ROOT/bin/cli.jl" --run random_seq_analysis \
-                --data "$dataset" --dir "$RUN_DIR" --random_seq "$control" \
+                --data "$dataset" --dir "$run_dir" --random_seq "$control" \
                 > "$logbase.stdout.log" 2> "$logbase.stderr.log"
         elif [ "$task" = "plmdca" ]; then
             julia_run --project="$REPO_ROOT" "$REPO_ROOT/bin/cli.jl" --run plmdca \
-                --data "$dataset" --dir "$RUN_DIR" --gamma "$GAMMA" \
+                --data "$dataset" --dir "$run_dir" --gamma "$GAMMA" \
                 > "$logbase.stdout.log" 2> "$logbase.stderr.log"
         else
             julia_run --project="$REPO_ROOT" "$REPO_ROOT/bin/cli.jl" --run "$task" \
-                --data "$dataset" --dir "$RUN_DIR" \
+                --data "$dataset" --dir "$run_dir" \
                 > "$logbase.stdout.log" 2> "$logbase.stderr.log"
         fi
         rc=$?
@@ -290,13 +317,19 @@ train_specs=()
 analysis_specs=()
 for ds in $DATASETS; do
     case "$ds" in dhfr|pse1) ;; *) echo "Unknown dataset: $ds" >&2; exit 2 ;; esac
-    for d in $DIMS; do train_specs+=("train:$ds:$d"); done
-    for task in $ANALYSES; do
-        if [ "$task" = "random_seq_analysis" ]; then
-            for c in $CONTROLS; do analysis_specs+=("analysis:$ds:$task:$c"); done
-        else
-            analysis_specs+=("analysis:$ds:$task")
-        fi
+    for variant in $VARIANTS; do
+        for d in $DIMS; do train_specs+=("train:$ds:$variant:$d"); done
+        for task in $ANALYSES; do
+            # the lastout models only feed the random-sequence / trajectory analysis
+            if [ "$variant" = "lastout" ]; then
+                case " $LASTOUT_ANALYSES " in *" $task "*) ;; *) continue ;; esac
+            fi
+            if [ "$task" = "random_seq_analysis" ]; then
+                for c in $CONTROLS; do analysis_specs+=("analysis:$ds:$variant:$task:$c"); done
+            else
+                analysis_specs+=("analysis:$ds:$variant:$task")
+            fi
+        done
     done
 done
 
@@ -304,6 +337,7 @@ echo "DiffusionEvolution full run"
 echo "  repository      : $REPO_ROOT"
 echo "  julia           : $JULIA_BIN ${JULIA_EXTRA_ARGS[*]:-}"
 echo "  results run dir : $RUN_DIR   (results/{mdhfr,pse1}/$RUN_DIR)"
+echo "  variants        : $VARIANTS   (lastout -> results/{mdhfr,pse1}/${RUN_DIR}_lastout)"
 echo "  data sets       : $DATASETS"
 echo "  dimensions      : $DIMS"
 echo "  stages          : $STAGES"
@@ -328,6 +362,7 @@ for ds in $DATASETS; do
     if [ "$ds" = "dhfr" ]; then
         need_files="$need_files data/dhfr/mDHFR_clean.fasta data/dhfr/mDHFR.fasta data/dhfr/contact_map.npy"
         need_files="$need_files data/dhfr/Round1_Q15_C10_aa.aln data/dhfr/Round5_Q15_C10_aa.aln"
+        need_files="$need_files data/dhfr/Gen15_aa.aln"
     else
         need_files="$need_files data/pse1/PSE1_clean.fasta data/pse1/PSE1.fas data/pse1/contact_map.jld2"
         need_files="$need_files data/pse1/Rnd10.fas data/pse1/Rnd20_init.fas"
@@ -409,9 +444,10 @@ done
     if [ "$n_fail" -gt 0 ]; then
         echo "failed jobs:"
         printf '  %s\n' "${failed[@]}"
-        echo "see the stderr.log of each job under results/{mdhfr,pse1}/$RUN_DIR/"
+        echo "see the stderr.log of each job under results/{mdhfr,pse1}/$RUN_DIR[_lastout]/"
     fi
     echo "results in: results/{mdhfr,pse1}/$RUN_DIR/"
+    case " $VARIANTS " in *" lastout "*) echo "            results/{mdhfr,pse1}/${RUN_DIR}_lastout/" ;; esac
     echo "run log   : $RUN_LOG"
 } | tee -a "$RUN_LOG"
 

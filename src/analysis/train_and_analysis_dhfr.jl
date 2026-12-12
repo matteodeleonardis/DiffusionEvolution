@@ -1,4 +1,16 @@
-function run_analysis_dhfr(;d, opt_pkg, output_root, contacts_file, checkpoint_every=600.0)
+"""
+    run_analysis_dhfr(; d, opt_pkg, output_root, contacts_file, lastout=false, scores=!lastout, ...)
+
+Fit the OU model to the DHFR rounds and run the per-model analyses.
+
+`lastout=true` trains on the same data minus the last experimental round (rounds
+1-5, round 15 held out) — the "lastout" models used for the trajectory /
+random-sequence analysis. `scores` controls the Potts-tensor part (contact
+scores, PPV, contact plot); it defaults to `false` for a lastout run, which needs
+only `.pars.jld2` / `.settings.jld2` for `random_seq_analysis`.
+"""
+function run_analysis_dhfr(;d, opt_pkg, output_root, contacts_file, checkpoint_every=600.0,
+        lastout::Bool=false, scores::Bool=!lastout)
     # d=2
     # opt_pkg=:Optim
     # output_root="/home/matteo/.julia/dev/DiffusionEvolution/analysis/test_results/test"
@@ -15,9 +27,15 @@ function run_analysis_dhfr(;d, opt_pkg, output_root, contacts_file, checkpoint_e
     file5 = joinpath(data_dir, "dhfr/Round5_Q15_C10_aa.aln")
     file15 = joinpath(data_dir, "dhfr/Gen15_aa.aln")
 
-    input_files = [file1, file2, file3, file4, file5]#, file15]
+    all_files = [file1, file2, file3, file4, file5, file15]
+    all_times = [1, 2, 3, 4, 5, 15]            # must match all_files
 
-    times = [1,2,3,4,5]   # training rounds 1-5 (must match input_files)
+    # lastout: drop the last experimental round (generation 15) from the training set
+    input_files = lastout ? all_files[1:end-1] : all_files
+    times       = lastout ? all_times[1:end-1] : all_times
+
+    println(lastout ? "training on rounds $(times) (last round held out)" :
+                      "training on rounds $(times) (full data set)")
 
 
     # natural sequences
@@ -31,6 +49,7 @@ function run_analysis_dhfr(;d, opt_pkg, output_root, contacts_file, checkpoint_e
     n_restarts = 1             # single optimization, as now; >1 enables the gamma restarts
     initialize = :natural      # natural sequences as equilibrium, gamma0 = estimate_gamma(data)
     iterations = 5000          # Optim iteration limit
+    trace_every = 1            # record the objective in the .trace.tsv every N L-BFGS iterations
     epsilon_J = 1e-9
     epsilon_sigma = 1e-12
     prior_J = 0.01
@@ -47,7 +66,7 @@ function run_analysis_dhfr(;d, opt_pkg, output_root, contacts_file, checkpoint_e
         fixed=fixed, whiten=whiten, extreme=extreme, weight=false, opt_pkg=opt_pkg, d=d, initialize=initialize, 
         prior_J=prior_J, prior_theta=prior_theta, prior_gamma=prior_gamma,
         lambda=lambda, lambda_relative=lambda_relative, gamma_param=gamma_param,
-        n_restarts=n_restarts, iterations=iterations,
+        n_restarts=n_restarts, iterations=iterations, trace_every=trace_every,
         checkpoint=output_root * ".checkpoint.jld2", checkpoint_every=checkpoint_every,
         epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma, stop_tol...)
 
@@ -65,6 +84,8 @@ function run_analysis_dhfr(;d, opt_pkg, output_root, contacts_file, checkpoint_e
             epsilon_J, epsilon_sigma)
     end
 
+    DiffusionEvolution.write_optimization_trace(output_root, get(info, :trace, NamedTuple[]); gamma=(fixed == false))
+
     DiffusionEvolution.write_optimization_log(output_root * ".optimization.log"; results=results, info=info,
         model_settings=model_settings, data=data, gamma_min=gamma_min, ll_opt=ll_opt, g_res=g_res)
 
@@ -80,27 +101,31 @@ function run_analysis_dhfr(;d, opt_pkg, output_root, contacts_file, checkpoint_e
     compute_log_likelihood_variants(x_opt,  data, lambda_eff, epsilon_J, epsilon_sigma, output_root; gamma_param=gamma_param)
     compute_mean_covariance(x_opt, data, lambda_eff, epsilon_J, epsilon_sigma, output_root; gamma_param=gamma_param)
 
-    #parameters as tensors
-    fasta_wt = readfasta(file0)
-    wt = aa2int.(uppercase(fasta_wt[1][2]))
-    L = length(fasta_wt[1][2])
-    A = 21
-    J_tens, h_tens, gamma = get_params_tens(x_opt, pca, d, epsilon_J, A, L; whiten=whiten, eps_warning=1.0e-4, set_zero=false,
-        gamma_param=gamma_param)
+    if scores
+        #parameters as tensors
+        fasta_wt = readfasta(file0)
+        wt = aa2int.(uppercase(fasta_wt[1][2]))
+        L = length(fasta_wt[1][2])
+        A = 21
+        J_tens, h_tens, gamma = get_params_tens(x_opt, pca, d, epsilon_J, A, L; whiten=whiten, eps_warning=1.0e-4, set_zero=false,
+            gamma_param=gamma_param)
 
-    #computing scores
-    frobenius_score_zerosumgauge, frobenius_score_zerosumgauge_apc, 
-        frobenius_score_wildtypegauge, frobenius_score_wildtypegauge_apc = compute_scores(J_tens, h_tens, wt, L, output_root)
+        #computing scores
+        frobenius_score_zerosumgauge, frobenius_score_zerosumgauge_apc,
+            frobenius_score_wildtypegauge, frobenius_score_wildtypegauge_apc = compute_scores(J_tens, h_tens, wt, L, output_root)
 
-    true_contacts=npzread(contacts_file)
+        true_contacts=npzread(contacts_file)
 
-    #ppv
-    compute_ppv(frobenius_score_zerosumgauge, frobenius_score_zerosumgauge_apc, 
-        frobenius_score_wildtypegauge, frobenius_score_wildtypegauge_apc, true_contacts, L, output_root)
+        #ppv
+        compute_ppv(frobenius_score_zerosumgauge, frobenius_score_zerosumgauge_apc,
+            frobenius_score_wildtypegauge, frobenius_score_wildtypegauge_apc, true_contacts, L, output_root)
 
-    #contact plot
-    print_contact_plot(frobenius_score_zerosumgauge, frobenius_score_zerosumgauge_apc, 
-        frobenius_score_wildtypegauge, frobenius_score_wildtypegauge_apc, true_contacts, L, output_root)
+        #contact plot
+        print_contact_plot(frobenius_score_zerosumgauge, frobenius_score_zerosumgauge_apc,
+            frobenius_score_wildtypegauge, frobenius_score_wildtypegauge_apc, true_contacts, L, output_root)
+    else
+        println("scores=false: skipping the Potts tensors, contact scores and PPV")
+    end
 
     # last step: every output is written, the checkpoint is no longer needed
     DiffusionEvolution.mark_training_done(output_root)

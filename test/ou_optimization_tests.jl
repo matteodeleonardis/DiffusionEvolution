@@ -74,6 +74,47 @@ end
         @test info.gamma_init ≈ γ0
     end
 
+    @testset "sufficient statistics: same value and gradient as the samples" begin
+        rng = MersenneTwister(11)
+        for d in (1, 3, 7), M in (50, 400)
+            x0 = 0.3 .* randn(rng, d)
+            X = x0 .+ 0.05 .* randn(rng, d, M)
+            counts = rand(rng, M, 3)
+            counts[rand(rng, M, 3) .< 0.5] .= 0.0        # rounds share X, most weights are 0
+            data = DE.collect_data(x0, X, counts, [1, 2, 3])
+
+            # the statistics match their definition (taken about x0)
+            for t in 1:3
+                w = data.round[t].w
+                Y = data.round[t].x .- x0
+                @test data.stats[t].wsum ≈ sum(w)
+                @test data.stats[t].m ≈ Y * w
+                @test data.stats[t].C ≈ (Y .* w') * Y'
+            end
+
+            # ou_data_term (statistics) == ou_data_term_dense (samples, one Cholesky per round)
+            x = randn(rng, DE.npars_gamma(d))
+            x[DE.gamma_index(d)] = log(1e-3)
+            args = (1e-4, 1e-12)
+            f(p) = DE.ou_data_term(DE.compute_J(p, d, 1e-9), DE.compute_theta(p, d),
+                DE.get_gamma(p, d; param=:exp), data, args...)
+            f_dense(p) = DE.ou_data_term_dense(DE.compute_J(p, d, 1e-9), DE.compute_theta(p, d),
+                DE.get_gamma(p, d; param=:exp), data, args...)
+            @test f(x) ≈ f_dense(x) rtol = 1e-9
+            @test DE.Zygote.gradient(f, x)[1] ≈ DE.Zygote.gradient(f_dense, x)[1] rtol = 1e-7 atol = 1e-9
+        end
+    end
+
+    @testset "subdata keeps the statistics consistent" begin
+        data = synthetic_data(6; M=120)
+        sub = DE.subdata(data, 3)
+        @test sub.d == 3
+        for t in eachindex(sub.round)
+            @test sub.stats[t].m ≈ data.stats[t].m[1:3]
+            @test sub.stats[t].C ≈ data.stats[t].C[1:3, 1:3]
+        end
+    end
+
     @testset "gamma parametrization and settings fallbacks" begin
         d = 2
         x = zeros(DE.npars_gamma(d))
