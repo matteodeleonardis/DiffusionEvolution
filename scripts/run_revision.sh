@@ -53,6 +53,10 @@ TRAIN_JOBS=""
 ANALYSIS_JOBS=""
 THREADS_PER_JOB=""
 RESUME=0
+# --resume: gradient tolerance a leftover checkpoint is tested against before it is
+# continued (the g_abstol of the training scripts, see src/analysis/train_and_analysis_*.jl)
+RESUME_TOL_DEFAULT="1.0e-4"
+RESUME_TOL="$RESUME_TOL_DEFAULT"
 USE_PCA_CACHE=1
 KEEP_PCA_CACHE=0
 DRY_RUN=0
@@ -95,7 +99,11 @@ Options:
                         data set and variant, which saves ~20 s per job)
   --keep-pca-cache      keep those cache files instead of deleting them after training
   --resume              skip finished trainings (<model>.done) and continue killed
-                        ones from their <model>.checkpoint.jld2 (saved every 10 min)
+                        ones from their <model>.checkpoint.jld2 (saved every 10 min).
+                        A checkpoint whose fit had already converged to --resume-tol
+                        is skipped too, instead of being continued
+  --resume-tol TOL      gradient tolerance of that convergence test (default: 1.0e-4,
+                        the g_abstol of the training scripts)
   --dry-run             print what would run, run nothing
   --list                print the plan and exit
   -h, --help            this message
@@ -138,6 +146,7 @@ while [ $# -gt 0 ]; do
         --analysis-jobs)   ANALYSIS_JOBS="$2"; shift 2 ;;
         --threads-per-job) THREADS_PER_JOB="$2"; shift 2 ;;
         --resume)          RESUME=1; shift ;;
+        --resume-tol)      RESUME_TOL="$2"; shift 2 ;;
         --keep-pca-cache)  KEEP_PCA_CACHE=1; shift ;;
         --no-pca-cache)    USE_PCA_CACHE=0; shift ;;
         --dry-run)         DRY_RUN=1; shift ;;
@@ -262,7 +271,22 @@ run_job() {
                 echo "SKIPPED $spec 0" > "$status_file"
                 return 0
             fi
-            [ -f "${output_root}.checkpoint.jld2" ] && echo "[resume] $dataset $variant d=$d from ${output_root}.checkpoint.jld2"
+            if [ -f "${output_root}.checkpoint.jld2" ]; then
+                # a fit that had already converged when it was killed is not continued:
+                # resuming it would only repeat the optimization's last iteration
+                local why rc_conv
+                set +e
+                why="$(julia_run --project="$REPO_ROOT" "$REPO_ROOT/scripts/checkpoint_converged.jl" \
+                    "${output_root}.checkpoint.jld2" "$RESUME_TOL" 2>/dev/null)"
+                rc_conv=$?
+                set -e
+                if [ "$rc_conv" -eq 0 ]; then
+                    echo "[skip] $dataset $variant d=$d checkpoint already converged ($why)"
+                    echo "SKIPPED $spec 0" > "$status_file"
+                    return 0
+                fi
+                echo "[resume] $dataset $variant d=$d from ${output_root}.checkpoint.jld2 ($why)"
+            fi
         else
             # a fresh run must not pick up the checkpoint of an earlier, killed run
             rm -f "${output_root}.checkpoint.jld2" "${output_root}.done"
@@ -317,6 +341,7 @@ if [ -n "$INTERNAL_SPEC" ]; then
     RUN_DIR="${DE_RUN_DIR:-$RUN_DIR}"
     GAMMA="${DE_GAMMA:-$GAMMA}"
     RESUME="${DE_RESUME:-$RESUME}"
+    RESUME_TOL="${DE_RESUME_TOL:-$RESUME_TOL}"
     THREADS_PER_JOB="${DE_THREADS:-$THREADS_PER_JOB}"
     run_job "$INTERNAL_SPEC"
     exit 0
@@ -401,7 +426,7 @@ RUN_LOG="$REPO_ROOT/results/$RUN_DIR.log"
 mkdir -p "$REPO_ROOT/results"
 STATUS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/de_status.XXXXXX")"
 export DE_STATUS_DIR="$STATUS_DIR" DE_RUN_DIR="$RUN_DIR" DE_GAMMA="$GAMMA" \
-       DE_RESUME="$RESUME" DE_THREADS="$THREADS_PER_JOB"
+       DE_RESUME="$RESUME" DE_RESUME_TOL="$RESUME_TOL" DE_THREADS="$THREADS_PER_JOB"
 
 # Precompile once, serially: parallel first-use would race on the compile cache.
 echo "Instantiating and precompiling the Julia environment ..." | tee -a "$RUN_LOG"
