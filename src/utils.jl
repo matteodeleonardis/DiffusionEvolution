@@ -10,44 +10,126 @@ function weighted_batch_dot(w, x, M)
 end
 
 
+"""
+    upper_factor(J)
+
+Upper-triangular `U` with positive diagonal such that `U*U' == J` (the factorization
+used by `compute_J`, where `J = m*m'` with `m` upper triangular). Obtained from the
+Cholesky factor of `J` with rows and columns reversed: if `P*J*P = L*L'` (P the
+reversal permutation) then `U = P*L*P` is upper triangular and `U*U' = P*L*L'*P = J`.
+"""
+function upper_factor(J::AbstractMatrix)
+    d = size(J, 1)
+    rev = d:-1:1
+    L = cholesky(Symmetric(Matrix(J[rev, rev]))).L
+    return Matrix(L)[rev, rev]
+end
+
+
+"""
+    set_J_parameters!(x0, J_target, d)
+
+Write in `x0` the coupling parameters such that `compute_J(x0, d, 0) ≈ J_target`:
+the upper triangle of `upper_factor(J_target)`, with the diagonal stored through the
+inverse softplus `log(expm1(u))` (since `get_Jparameter` applies `log1pexp`).
+"""
+function set_J_parameters!(x0::AbstractVector, J_target::AbstractMatrix, d::Int)
+    U = upper_factor(J_target)
+    for j in 1:d
+        for i in 1:j
+            x0[Jindex(i, j, d)] = (i == j) ? logexpm1(U[i, i]) : U[i, j]
+        end
+    end
+    return x0
+end
+
+
+"""
+    init_cov!(x0, Xdata, w; d, init_gamma)
+
+Round-based initialization (option `initialize = k > 0`): J is the inverse of the
+weighted covariance of round k (i.e. round k is treated as the equilibrium), θ its mean.
+`init_gamma` is the value of the *unconstrained* γ parameter x[γ].
+"""
 function init_cov!(x0::Pars, Xdata::Matrix{Float64}, w::Vector{Float64}; d, init_gamma = -1.0)
 
-    #println("Initializing parameters with covariance.")
     m = mean(Xdata, Weights(w), dims=2)
     C = cov(Xdata, Weights(w), 2)
     
     @assert isapprox(C,C')
     J = svd_inv(C)
-    x_s = sqrt(J)
-
+    J = 0.5 * (J + J')
+    set_J_parameters!(x0, J, d)
 
     for i in 1:d
-        for j in i:d
-            x0[Jindex(i,j,d)] = x_s[i,j]
-        end
         x0[Hindex(i, d)] = m[i]
     end  
     
     if length(x0) == npars_gamma(d)
         x0[gamma_index(d)] = init_gamma
     end
+    return x0
 end
 
 function init_id!(x0::Pars; d, init_gamma = -1.0)
 
-    #println("Initializing parameters with identity.")
-    J = I(d)
-
+    set_J_parameters!(x0, Matrix(1.0I, d, d), d)
     for i in 1:d
-        for j in i:d
-            x0[Jindex(i,j,d)] = J[i,j]
-        end
         x0[Hindex(i, d)] = 0.0
     end  
     
     if length(x0) == npars_gamma(d)
         x0[gamma_index(d)] = init_gamma
     end
+    return x0
+end
+
+
+"""
+    natural_variances(pca, d; whiten=false, extreme=false, epsilon_rel=1.0e-8)
+
+Variances of the natural sequences along the d PCA coordinates used by `apply_pca`
+(the top-d components, or the top/bottom ones when `extreme`), in the same units as
+the projected data (≈ 1 when `whiten`).
+"""
+function natural_variances(pca, d; whiten=false, extreme=false, epsilon_rel=1.0e-8)
+    lam_all = principalvars(pca)
+    if extreme
+        d_large = div(d, 2) + (d % 2)
+        d_small = div(d, 2)
+        idx = vcat(1:d_large, size(pca.proj, 2)-d_small+1:size(pca.proj, 2))
+    else
+        idx = 1:d
+    end
+    lam = lam_all[idx]
+    if whiten
+        epsilon = epsilon_rel * maximum(lam_all)
+        lam = lam ./ (lam .+ epsilon)
+    end
+    return lam
+end
+
+
+"""
+    init_natural!(x0, nat_var; d, init_gamma)
+
+Natural-sequence initialization (option `initialize = :natural`): the equilibrium of the
+OU process is the distribution of the natural sequences in PCA space, i.e.
+J = Diagonal(1 ./ nat_var) (PCA decorrelates the natural sequences) and θ = 0 (PCA
+coordinates are centred on the natural mean). `init_gamma` is the value of the
+*unconstrained* γ parameter x[γ].
+"""
+function init_natural!(x0::Pars, nat_var::AbstractVector; d, init_gamma = -1.0)
+    @assert length(nat_var) == d
+    fill!(view(x0, 1:n_couplings(d)), 0.0)
+    for i in 1:d
+        x0[Jindex(i, i, d)] = logexpm1(1.0 / sqrt(nat_var[i]))
+        x0[Hindex(i, d)] = 0.0
+    end
+    if length(x0) == npars_gamma(d)
+        x0[gamma_index(d)] = init_gamma
+    end
+    return x0
 end
 
 
@@ -68,9 +150,9 @@ end
 
 
 function compute_weight(x_c::Matrix{Float64}, x::Vector{Float64}, t::Int, x0::Vector{Float64},
-    ϵ::Float64, λ::Float64)
+    ϵ::Float64, λ::Float64; gamma_param::Symbol)
 
-    μ, Σ = compute_parameters(x, t, x0, size(x_c, 1), ϵ, λ)
+    μ, Σ = compute_parameters(x, t, x0, size(x_c, 1), ϵ, λ; gamma_param=gamma_param)
     return compute_energy(x_c, inv(Σ), μ)
 end
 
@@ -82,7 +164,7 @@ end
 
 
 function get_potts_params(x::Pars, Wproj::Matrix{Float64}, x_mean::Vector{Float64}; d::Int, epsilon::Float64, 
-    A::Int, L::Int, eps_warn = 1.0e-4, set_zero=false)
+    A::Int, L::Int, eps_warn = 1.0e-4, set_zero=false, gamma_param::Symbol)
 
     @assert size(Wproj, 1) <= size(Wproj, 2) #projects on a smaller space
     @assert L*A == size(Wproj, 2)
@@ -111,7 +193,7 @@ function get_potts_params(x::Pars, Wproj::Matrix{Float64}, x_mean::Vector{Float6
     end
      
     if length(x)==npars_gamma(d)
-        γ = get_gamma(x, d)
+        γ = get_gamma(x, d; param=gamma_param)
     else
         γ = 1.0
     end
@@ -126,12 +208,13 @@ function svd_inv(m::Matrix{Float64})
 end
 
 
-function compute_entropy(x, d, ϵ, times)
+function compute_entropy(x, d, ϵ, times; gamma_param::Symbol)
 
     J = compute_J(x,d,ϵ)
+    γ = get_gamma(x, d; param=gamma_param)   # was x[gamma_index(d)]: the raw parameter, not γ
     s = zeros(length(times))
     for (i,t) in pairs(times)
-        Λt = compute_lambda(J, x[gamma_index(d)], t)
+        Λt = compute_lambda(J, γ, t)
         Σt = compute_sigma(J, Λt, d)
         s[i] = 0.5*d*log(2.0*π*exp(1.0))+0.5*logdet(Σt)
     end
@@ -254,3 +337,19 @@ end
 Like `open(f, path, "w")`, but written atomically through `atomic_write`.
 """
 atomic_open(f, path::AbstractString) = atomic_write(tmp -> open(f, tmp, "w"), path)
+
+
+"""
+    mark_training_done(output_root)
+
+Write `<output_root>.done` and remove the optimization checkpoint
+`<output_root>.checkpoint.jld2`. Called as the last step of a training script, so the
+`.done` file marks a model whose outputs are all written; `scripts/run_revision.sh
+--resume` skips exactly those models.
+"""
+function mark_training_done(output_root::AbstractString)
+    atomic_open(io -> println(io, "training completed ", Libc.strftime("%Y-%m-%d %H:%M:%S", time())),
+        output_root * ".done")
+    rm(output_root * ".checkpoint.jld2"; force=true)
+    return nothing
+end

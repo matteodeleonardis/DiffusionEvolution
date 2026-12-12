@@ -26,7 +26,7 @@ Pkg.activate(@__DIR__)
 
 using JLD2, PyPlot, LinearAlgebra, StatsBase, MultivariateStats, Printf
 using DiffusionEvolution: compute_pca, apply_pca, read_fasta, compute_J, compute_theta,
-    get_gamma, compute_parameters
+    get_gamma, compute_parameters, lambda_eff
 import PyPlot: rc
 using PyPlot: matplotlib
 
@@ -139,7 +139,7 @@ by matching model and empirical means component-wise, iterating until stable
 (the model mean depends on the signs through x0 in the training frame).
 """
 function align_signs(ex, x_pars, settings, d, train_times; maxiter=20)
-    gamma = get_gamma(x_pars, d)
+    gamma = get_gamma(x_pars, d, settings)
     idx = [findfirst(==(t), ex.times) for t in train_times]
     emp = [ex.round_means[r][1:d] for r in idx]
     s = ones(d)
@@ -147,7 +147,7 @@ function align_signs(ex, x_pars, settings, d, train_times; maxiter=20)
         score = zeros(d)
         for (k, t) in enumerate(train_times)
             mu, _ = compute_parameters(x_pars, gamma, t, s .* ex.x0[1:d], d,
-                settings[:epsilon_J], settings[:lambda])
+                settings[:epsilon_J], lambda_eff(settings))
             score .+= mu .* emp[k]   # mu in training frame, emp in local frame
         end
         s_new = ifelse.(score .< 0, -1.0, 1.0)
@@ -160,11 +160,11 @@ end
 
 # max |model mean - data mean| over the training rounds, with the model mapped by `s`
 function alignment_error(ex, x_pars, settings, d, train_times, s)
-    gamma = get_gamma(x_pars, d)
+    gamma = get_gamma(x_pars, d, settings)
     return maximum(train_times) do t
         r = findfirst(==(t), ex.times)
         mu, _ = compute_parameters(x_pars, gamma, t, s .* ex.x0[1:d], d,
-            settings[:epsilon_J], settings[:lambda])
+            settings[:epsilon_J], lambda_eff(settings))
         maximum(abs.(s .* mu .- ex.round_means[r][1:d]))
     end
 end
@@ -185,7 +185,7 @@ function consensus_signs(ex, models, train_times; gamma_min=1e-2)
     for (d, pars_file, settings_file) in models
         x_pars = JLD2.load(pars_file)["x_opt"]
         settings = JLD2.load(settings_file)["model_settings"]
-        gamma = get_gamma(x_pars, d)
+        gamma = get_gamma(x_pars, d, settings)
         if gamma < gamma_min
             println(@sprintf("  d = %d: gamma = %.3g < %.3g, not used for the sign vote", d, gamma, gamma_min))
             continue
@@ -323,13 +323,13 @@ vs count-weighted data at the same round.
 """
 function plot_rounds(ex, x_pars, settings, d, train_times, signs; pc_pairs, outfile, title,
         data_label="data (count-weighted)")
-    gamma = get_gamma(x_pars, d)
+    gamma = get_gamma(x_pars, d, settings)
     x0 = signs .* ex.x0[1:d]   # wild type in the training frame
     pairs = filter(p -> maximum(p) <= d, pc_pairs)
     R, P = length(ex.times), length(pairs)
 
     model = map(ex.times) do t
-        compute_parameters(x_pars, gamma, t, x0, d, settings[:epsilon_J], settings[:lambda])
+        compute_parameters(x_pars, gamma, t, x0, d, settings[:epsilon_J], lambda_eff(settings))
     end
 
     fig, axs = PyPlot.subplots(P, R; figsize=(3.6 * R, 4.2 * P), squeeze=false)
@@ -451,7 +451,7 @@ function run_ou_distributions(; run_dir, prefix, natural, wt, rounds, times, tra
         settings = JLD2.load(settings_file)["model_settings"]
         @assert settings[:d] == d
         @assert !settings[:whiten] && !settings[:extreme] "Only whiten=false, extreme=false is supported"
-        gamma = get_gamma(x_pars, d)
+        gamma = get_gamma(x_pars, d, settings)
         signs = signs_all[1:d]
         println(@sprintf("d = %d  (gamma = %.4g, max |model mean - data mean| on training rounds: %.3g)",
             d, gamma, alignment_error(ex, x_pars, settings, d, train_times, signs)))

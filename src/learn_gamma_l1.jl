@@ -2,7 +2,7 @@ function log_likelihood_gamma_l1(x::Pars,  data::Data, λ::Float64, prior_J::Flo
 
     ll = 0.0
     for t in eachindex(data.round)
-        μ, Σ = compute_parameters(x, data.time[t], data.x0, data.d, ϵ, λ)
+        μ, Σ = compute_parameters(x, data.time[t], data.x0, data.d, ϵ, λ; gamma_param=:logistic)
         ll += logdet(Σ) + weighted_batch_dot(data.round[t].w, (data.round[t].x .- μ), svd_inv(Σ))
         ll += data.d*log2pi
     end

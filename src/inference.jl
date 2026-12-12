@@ -1,9 +1,11 @@
-function infer_series(x, data, times=[]; lambda=0.0, epsilon_J=0.0, epsilon_sigma=0.0, symmetrize=true)
+function infer_series(x, data, times=[]; lambda=0.0, epsilon_J=0.0, epsilon_sigma=0.0, symmetrize=true,
+    gamma_param::Symbol)
+    # `lambda` must be the effective floor (`lambda_eff(settings)`)
     
     J = compute_J(x, data.d, epsilon_J)
     theta = compute_theta(x, data.d)
     if length(x) == npars_gamma(data.d)
-        gamma = get_gamma(x, data.d)
+        gamma = get_gamma(x, data.d; param=gamma_param)
     else
         gamma = 1.0
     end
@@ -59,7 +61,8 @@ function fit_series(data, times=[])
 end
 
 
-function get_params_tens(x, pca, d, epsilon_J, A, L; whiten, epsilon_rel=1.0e-8, eps_warning=1.0e-4, set_zero=false)
+function get_params_tens(x, pca, d, epsilon_J, A, L; whiten, epsilon_rel=1.0e-8, eps_warning=1.0e-4, set_zero=false,
+    gamma_param::Symbol)
 
     W_proj = Matrix(pca.proj[:,1:d]')
     if whiten
@@ -67,7 +70,8 @@ function get_params_tens(x, pca, d, epsilon_J, A, L; whiten, epsilon_rel=1.0e-8,
         epsilon = epsilon_rel * maximum(lambda)
         W_proj = (1.0 ./ sqrt.(lambda .+ epsilon)) .* W_proj
     end
-    J_tens, h_tens, gamma = get_potts_params(x, W_proj, pca.mean, d=d, epsilon=epsilon_J, A=A, L=L, eps_warn=eps_warning, set_zero=set_zero)
+    J_tens, h_tens, gamma = get_potts_params(x, W_proj, pca.mean, d=d, epsilon=epsilon_J, A=A, L=L, eps_warn=eps_warning, set_zero=set_zero,
+        gamma_param=gamma_param)
 
     return J_tens, h_tens, gamma
 end
@@ -82,11 +86,13 @@ function estimate_gamma(data)
 end
 
 
-function log_likelihood_variants(x::Pars,  data::Data, t::Int, λ::Float64, ϵ_J::Float64, ϵ_Σ::Float64)
+function log_likelihood_variants(x::Pars,  data::Data, t::Int, λ::Float64, ϵ_J::Float64, ϵ_Σ::Float64;
+    gamma_param::Symbol)
+    # λ must be the effective floor (`lambda_eff(settings)`)
 
     J = compute_J(x, data.d, ϵ_J)
     θ = compute_theta(x, data.d)
-    γ = get_gamma(x, data.d)
+    γ = get_gamma(x, data.d; param=gamma_param)
    
     μ, Σ = compute_parameters(J, θ, γ, data.time[t], data.x0, data.d, λ, ϵ_Σ)
     C = cholesky(Σ)
@@ -116,13 +122,14 @@ end
 
 
 function transition_probability(x_opt, data_parent, data_child, child, t_parent, t_child, lambda, epsilon_J, epsilon_sigma;
-    normalize_child=false, prior=false)
+    normalize_child=false, prior=false, gamma_param::Symbol)
+    # `lambda` must be the effective floor (`lambda_eff(settings)`)
 
     @assert data_parent.d == data_child.d
 
     J = compute_J(x_opt, data_parent.d, epsilon_J)
     theta = compute_theta(x_opt, data_parent.d)
-    gamma = get_gamma(x_opt, data_parent.d)
+    gamma = get_gamma(x_opt, data_parent.d; param=gamma_param)
     delta_t = data_child.time[t_child] - data_parent.time[t_parent]
     lambda_t = compute_lambda(J, gamma, delta_t)
     sigma = compute_sigma(J, lambda_t, data_parent.d)
@@ -188,11 +195,14 @@ Each model is trained on the first `settings.initialize` rounds. For a model, th
 of component k is chosen so that the model mean at the training rounds, computed with
 the wild type in the training frame, matches the sign of the data mean (iterated until
 stable, since the model mean depends on the signs through x0). The model mean of a model
-with tiny gamma stays at x0 whatever the signs, so models with gamma < `gamma_min` do
-not vote. The signs are a property of the PCA, shared by every model, so each component
+with tiny gamma stays at x0 whatever the signs, so such models do not vote: for models
+saved with the γ = logistic(x) parametrization (old runs) the criterion is
+gamma < `gamma_min`, as before; for newer models (γ = exp(x), fitted γ ~ 1e-3) it is the
+relaxation of the fastest mode at the last training time,
+1 - exp(-γ t_last λ_max(J)) < `relax_min`. The signs are a property of the PCA, shared by every model, so each component
 takes the majority vote of the models that include it (+1 if no model votes).
 """
-function infer_training_signs(model_pars, x0, round_means, times; gamma_min=1e-2, maxiter=20)
+function infer_training_signs(model_pars, x0, round_means, times; gamma_min=1e-2, relax_min=1e-2, maxiter=20)
     dvals = [parse(Int, split(split(basename(p), ".")[1], "_")[end]) for p in model_pars]
     dmax = maximum(dvals)
     votes = zeros(dmax)
@@ -201,15 +211,20 @@ function infer_training_signs(model_pars, x0, round_means, times; gamma_min=1e-2
     for (p, d) in zip(model_pars, dvals)
         x = JLD2.load(p)["x_opt"]
         settings = JLD2.load(replace(p, ".pars.jld2" => ".settings.jld2"))["model_settings"]
-        gamma = get_gamma(x, d)
-        gamma < gamma_min && continue
-        train = 1:settings.initialize
+        gamma = get_gamma(x, d, settings)
+        train = 1:n_train_rounds(settings)
+        if hasproperty(settings, :gamma_param)
+            lmax = maximum(eigvals(Symmetric(compute_J(x, d, settings.epsilon_J))))
+            1.0 - exp(-gamma * times[last(train)] * lmax) < relax_min && continue
+        else
+            gamma < gamma_min && continue
+        end
         s = ones(d)
         for it in 1:maxiter
             score = zeros(d)
             for r in train
                 mu, _ = compute_parameters(x, gamma, times[r], s .* x0[1:d], d,
-                    settings.epsilon_J, settings.lambda)
+                    settings.epsilon_J, lambda_eff(settings))
                 score .+= mu .* round_means[r][1:d]   # training frame vs local frame
             end
             s_new = ifelse.(score .< 0, -1.0, 1.0)
@@ -228,6 +243,6 @@ function infer_training_signs(model_pars, x0, round_means, times; gamma_min=1e-2
     split_votes = findall(k -> nvotes[k] > 0 && abs(votes[k]) < 0.5 * nvotes[k], 1:dmax)
     isempty(split_votes) || println("  split sign votes (less reliable) for PCs ", join(split_votes, ","))
     no_votes = findall(==(0), nvotes)
-    isempty(no_votes) || @warn "No model with gamma >= $gamma_min covers PCs $(first(no_votes))-$(last(no_votes)): their sign is assumed +1"
+    isempty(no_votes) || @warn "No informative model (see `infer_training_signs`) covers PCs $(first(no_votes))-$(last(no_votes)): their sign is assumed +1"
     return s
 end

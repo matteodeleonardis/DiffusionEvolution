@@ -2,5 +2,5 @@ using DiffusionEvolution
 using Test
 
 @testset "DiffusionEvolution.jl" begin
-    # Write your tests here.
+    include("ou_optimization_tests.jl")
 end

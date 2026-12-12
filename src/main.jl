@@ -1,3 +1,13 @@
+"""
+    realpath_or(p)
+
+Target of the symbolic link `p` as it was created, or `nothing` when `p` is not a
+link. Used to leave an already correct score link alone and replace a stale one,
+without following it (the target may not exist yet).
+"""
+realpath_or(p) = islink(p) ? readlink(p) : nothing
+
+
 function natural_sort_key(path::AbstractString)
     parts = split(path, r"(\d+)", keepempty=false)
 
@@ -100,10 +110,13 @@ function main(args)
             score_link = "$(output_root).score.jld2"
             score_target = joinpath(plmdca_dir, "plmdca.score.jld2")
 
-            if !islink(score_link) || !ispath(score_link)
-                ispath(score_link) && rm(score_link; force=true)
-                symlink(score_target, score_link)
+            # A dangling link is expected on a fresh machine: the analysis then
+            # computes the score and writes it to the link's target.
+            mkpath(dirname(score_target))
+            if (islink(score_link) || ispath(score_link)) && realpath_or(score_link) != score_target
+                rm(score_link; force=true)
             end
+            (islink(score_link) || ispath(score_link)) || symlink(score_target, score_link)
 
             search_root = normpath(joinpath(
                 this_dir,
@@ -141,10 +154,13 @@ function main(args)
             score_link = "$(output_root).score.jld2"
             score_target = joinpath(plmdca_dir, "plmdca.score.jld2")
 
-            if !islink(score_link) || !ispath(score_link)
-                ispath(score_link) && rm(score_link; force=true)
-                symlink(score_target, score_link)
+            # A dangling link is expected on a fresh machine: the analysis then
+            # computes the score and writes it to the link's target.
+            mkpath(dirname(score_target))
+            if (islink(score_link) || ispath(score_link)) && realpath_or(score_link) != score_target
+                rm(score_link; force=true)
             end
+            (islink(score_link) || ispath(score_link)) || symlink(score_target, score_link)
 
             search_root = normpath(joinpath(
                 this_dir,
@@ -275,10 +291,13 @@ function main(args)
             score_link = "$(output_root).score.jld2"
             score_target = "$(this_dir)/../results/mdhfr/ev_couplings/ev_couplings.score.jld2"
 
-            if !islink(score_link) || !ispath(score_link)
-                ispath(score_link) && rm(score_link; force=true)
-                symlink(score_target, score_link)
+            # A dangling link is expected on a fresh machine: the analysis then
+            # computes the score and writes it to the link's target.
+            mkpath(dirname(score_target))
+            if (islink(score_link) || ispath(score_link)) && realpath_or(score_link) != score_target
+                rm(score_link; force=true)
             end
+            (islink(score_link) || ispath(score_link)) || symlink(score_target, score_link)
 
             evc_score_dir = "$(this_dir)/../results/mdhfr/ev_couplings"
             mkpath(evc_score_dir)
@@ -327,10 +346,13 @@ function main(args)
             score_link = "$(output_root).score.jld2"
             score_target = "$(this_dir)/../results/pse1/ev_couplings/ev_couplings.score.jld2"
 
-            if !islink(score_link) || !ispath(score_link)
-                ispath(score_link) && rm(score_link; force=true)
-                symlink(score_target, score_link)
+            # A dangling link is expected on a fresh machine: the analysis then
+            # computes the score and writes it to the link's target.
+            mkpath(dirname(score_target))
+            if (islink(score_link) || ispath(score_link)) && realpath_or(score_link) != score_target
+                rm(score_link; force=true)
             end
+            (islink(score_link) || ispath(score_link)) || symlink(score_target, score_link)
 
             evc_score_dir = "$(this_dir)/../results/pse1/ev_couplings"
             mkpath(evc_score_dir)

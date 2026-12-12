@@ -52,10 +52,63 @@ function get_Hparameter(x::Pars, i::Int, d::Int)
 end
 
 
-function get_gamma(x::Pars, d::Int; beta=1.0)
+"""
+    gamma_from_x(xg, param)
 
-    return logistic(beta*x[gamma_index(d)])
+Map the unconstrained parameter `xg` to the rate γ.
+`param = :logistic` (old models, γ = logistic(x) ∈ (0, 1)) or `:exp` (γ = exp(x) > 0).
+"""
+function gamma_from_x(xg, param::Symbol)
+    if param === :exp
+        return exp(xg)
+    elseif param === :logistic
+        return logistic(xg)
+    else
+        error("Unknown gamma parametrization $(param). Use :logistic or :exp.")
+    end
 end
+
+"""
+    gamma_to_x(γ, param)
+
+Inverse of `gamma_from_x`.
+"""
+function gamma_to_x(γ, param::Symbol)
+    if param === :exp
+        return log(γ)
+    elseif param === :logistic
+        return logit(γ)
+    else
+        error("Unknown gamma parametrization $(param). Use :logistic or :exp.")
+    end
+end
+
+"""
+    get_gamma(x, d; param)
+    get_gamma(x, d, settings)
+
+γ of the parameter vector `x`. The parametrization `param` (:logistic or :exp) has no
+default on purpose, so that every caller states it; with a `model_settings`, it is read
+by `gamma_param(settings)` (:logistic for models saved before the option existed).
+"""
+function get_gamma(x::AbstractVector, d::Int; beta=1.0, param::Symbol)
+
+    return gamma_from_x(beta*x[gamma_index(d)], param)
+end
+
+get_gamma(x::AbstractVector, d::Int, settings) = get_gamma(x, d; param=gamma_param(settings))
+
+
+# ---- reading model_settings, with fallbacks for models saved by older versions ----
+
+"""γ parametrization of a saved model (:logistic when the field is absent)."""
+gamma_param(settings) = hasproperty(settings, :gamma_param) ? settings.gamma_param : :logistic
+
+"""Effective λ of the likelihood floor (`settings.lambda` when `lambda_eff` is absent)."""
+lambda_eff(settings) = hasproperty(settings, :lambda_eff) ? settings.lambda_eff : settings.lambda
+
+"""Number of rounds used for training (old models stored it in `initialize`)."""
+n_train_rounds(settings) = hasproperty(settings, :n_train_rounds) ? settings.n_train_rounds : settings.initialize
 
 
 function which_par(i::Int, d)
@@ -124,11 +177,11 @@ end
 
 
 function compute_parameters(x::Pars, t::Int, x0::Vector{Float64}, d::Int, 
-    ϵ::Float64, λ::Float64)
+    ϵ::Float64, λ::Float64; gamma_param::Symbol)
 
     J = compute_J(x, d, ϵ)
     θ = compute_theta(x, d)
-    Λt = compute_lambda(J, get_gamma(x, d), t)
+    Λt = compute_lambda(J, get_gamma(x, d; param=gamma_param), t)
     μ = compute_mu(x0, Λt, θ, d)
     Σ = (1.0-λ)*compute_sigma(J, Λt, d)
     Σ += λ*I(d)
@@ -179,12 +232,13 @@ end
 
 
 function compute_parameters_small_gamma(x::Pars, t::Int, x0::Vector{Float64}, d::Int, 
-    ϵ::Float64, λ::Float64)
+    ϵ::Float64, λ::Float64; gamma_param::Symbol=:logistic)
 
     J = compute_J(x, d, ϵ)
     θ = compute_theta(x, d)
-    μ = compute_mu_small_gamma(x0, J, θ, get_gamma(x,d), t)
-    invΣ = (1.0-λ)*compute_sigma_small_gamma(J, get_gamma(x,d), t, d)
+    γ = get_gamma(x, d; param=gamma_param)
+    μ = compute_mu_small_gamma(x0, J, θ, γ, t)
+    invΣ = (1.0-λ)*compute_sigma_small_gamma(J, γ, t, d)
     invΣ += λ*I(d)
 
     return μ, invΣ

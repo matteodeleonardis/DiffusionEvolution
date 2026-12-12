@@ -2,7 +2,7 @@ import Pkg
 Pkg.activate("..")
 
 using MultivariateStats, JLD2, PyPlot, FastaIO, LaTeXStrings, StatsBase, LinearAlgebra
-using DiffusionEvolution: process_data, get_gamma, compute_parameters, compute_J
+using DiffusionEvolution: process_data, get_gamma, compute_parameters, compute_J, lambda_eff
 
 import PyPlot.subplots
 subplots(x, y ,d; kwargs...) = PyPlot.subplots(x, y; figsize=(d*y, d*x), kwargs...)
@@ -59,7 +59,6 @@ function main()
 
     epsilon_J = 1.0e-9
     epsilon_sigma = 1.0e-12
-    lambda = 0.01
 
     cov_corr_equilibrium = zeros(length(d_labels))
     cov_diff_equilibrium = zeros(length(d_labels))
@@ -79,8 +78,9 @@ function main()
         sigma = 0.5 * (sigma + sigma')
         sigma += epsilon_sigma*I(d)
 
-        gamma = get_gamma(x_pars, d)
-        _, model_cov = compute_parameters(x_pars, gamma, times[end], data.x0[1:d], d, epsilon_J, lambda)
+        settings = JLD2.load(replace(file, ".pars.jld2" => ".settings.jld2"))["model_settings"]
+        gamma = get_gamma(x_pars, d, settings)
+        _, model_cov = compute_parameters(x_pars, gamma, times[end], data.x0[1:d], d, epsilon_J, lambda_eff(settings))
 
         empirical_cov = cov(data.round[end].x[1:d, :], Weights(data.round[end].w), 2)
 

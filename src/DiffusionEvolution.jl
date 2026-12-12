@@ -43,14 +43,82 @@ module DiffusionEvolution
     include("simulate/simulate_ou.jl")
     export random_pars, simulate_ou_process
 
+    """
+        initialization_diagnostics(data, nat_var, gamma0)
+
+    Sanity checks of the natural-sequence initialization (printed and written to the
+    `.optimization.log`):
+    - natural PCA variances λ_k vs the per-PC variances of the training rounds;
+    - `max_k γ₀ t_last / λ_k`: ≪ 1 means every mode starts in the diffusive regime;
+    - for every round, cosine and norm ratio between the drift predicted at
+      initialization, `-γ₀ t x₀ ./ λ`, and the observed displacement of the round mean
+      from the wild type.
+    """
+    function initialization_diagnostics(data, nat_var, gamma0)
+        mu, sigma = fit_series(data)
+        round_var = [diag(sigma[t]) for t in eachindex(data.round)]
+        max_round_var = maximum(maximum.(round_var))
+        relax = gamma0 * data.time[end] ./ nat_var
+        cosines = zeros(length(data.round))
+        ratios = zeros(length(data.round))
+        for t in eachindex(data.round)
+            pred = -gamma0 * data.time[t] .* data.x0 ./ nat_var
+            obs = mu[t] .- data.x0
+            cosines[t] = dot(pred, obs) / (norm(pred) * norm(obs))
+            ratios[t] = norm(pred) / norm(obs)
+        end
+        return (nat_var_max=maximum(nat_var), nat_var_min=minimum(nat_var),
+            median_round_var=[median(v) for v in round_var], max_round_var=max_round_var,
+            max_relax=maximum(relax), drift_cosine=cosines, drift_norm_ratio=ratios)
+    end
+
+    function print_initialization_diagnostics(io, diag_init, data)
+        println(io, "*** Initialization diagnostics (natural-sequence equilibrium) ***")
+        println(io, "natural PCA variances lambda_k: max = ", diag_init.nat_var_max, ", min = ", diag_init.nat_var_min)
+        println(io, "per-PC variance of the training rounds: median per round = ", diag_init.median_round_var,
+            ", max = ", diag_init.max_round_var)
+        println(io, "min lambda_k / max round variance = ", diag_init.nat_var_min / diag_init.max_round_var,
+            "  (>> 1: initial equilibrium compatible with the data)")
+        println(io, "max_k gamma0 * t_last / lambda_k = ", diag_init.max_relax, "  (<< 1: diffusive regime)")
+        for t in eachindex(data.time)
+            @printf(io, "t=%d: cos(predicted drift, observed displacement) = %.3f, |pred|/|obs| = %.3f\n",
+                data.time[t], diag_init.drift_cosine[t], diag_init.drift_norm_ratio[t])
+        end
+        println(io)
+    end
+
+    """
+        learn(file_nat, file_wt, file_rounds, times; opt_pkg, d, ...)
+
+    Project the data on the top-d PCs of the natural sequences and fit the OU model.
+
+    Options introduced with the revision (the defaults are the new behaviour; old models
+    are recognised by the absence of the fields in `model_settings`):
+    - `lambda_relative=true`: the floor of the covariance is
+      `lambda_eff = lambda * median(diag(weighted cov of round 1 in PCA space))`
+      instead of `lambda` itself;
+    - `gamma_param=:exp`: γ = exp(x[γ]) (`:logistic` for the old γ = logistic(x[γ]));
+    - `initialize=:natural`: start from the natural sequences as equilibrium and
+      γ₀ = `estimate_gamma(data)` (an Int k > 0 starts from round k, 0 from J = I);
+    - `n_restarts=1`: number of fits from γ₀ scaled on a log grid (1 = no restart);
+    - `iterations=5000`: Optim iteration limit.
+    - `checkpoint=nothing`: file where the Optim fit saves its progress every
+      `checkpoint_every` seconds and resumes from if it exists (see `learn_gamma_optim`).
+
+    Returns `(results, model_settings, gamma_min_empirical, data, pca, info)`, with
+    `info` holding the initial parameters, the restarts and the initialization
+    diagnostics.
+    """
     function learn(file_nat, file_wt, file_rounds, times; 
 
         # options for data processing
         weight=false, whiten=false, extreme=false, fixed=false,
 
         # generic options
-        opt_pkg::Symbol, initialize=-1,  
+        opt_pkg::Symbol, initialize=:natural,  
         lambda=0.01, prior_J=0.0001, prior_theta=0.0001, prior_gamma=0.0001, epsilon_J=1.0e-9, epsilon_sigma=1.0e-12, d=1,
+        lambda_relative::Bool=true, gamma_param::Symbol=:exp, n_restarts::Int=1, iterations::Int=5000,
+        checkpoint=nothing, checkpoint_every::Real=600.0,
 
         # optimization options for NLopt
         nlopt_alg=:LD_LBFGS,  
@@ -63,36 +131,60 @@ module DiffusionEvolution
         stop_tol...)
 
         @assert opt_pkg in [:NLopt, :Optim] "Only :NLopt and :Optim are allowed for [opt_pkg] option."
+        @assert gamma_param in (:logistic, :exp) "gamma_param must be :logistic or :exp"
         println("Whitening set to: ", whiten)
 
         data, pca = process_data(file_nat, file_wt, file_rounds, times; whiten=whiten, weight=weight,
                                 d=d, extreme=extreme)
 
+        # effective floor of the covariance (change 1)
+        _, sigma_1 = fit_series(data, [1])
+        median_var_round1 = median(diag(sigma_1[1]))
+        lambda_eff = lambda_relative ? lambda * median_var_round1 : lambda
+        println("lambda = ", lambda, " (relative = ", lambda_relative, "), median per-PC variance of round 1 = ",
+            median_var_round1, " -> lambda_eff = ", lambda_eff)
+
+        gamma_min_empirical = estimate_gamma(data)
+        nat_var = natural_variances(pca, d; whiten=whiten, extreme=extreme)
+        diag_init = initialization_diagnostics(data, nat_var, gamma_min_empirical)
+        if initialize === :natural
+            print_initialization_diagnostics(stdout, diag_init, data)
+        end
+
         if opt_pkg == :NLopt
+            @assert gamma_param == :logistic && initialize !== :natural "The NLopt path only supports the old options (gamma_param=:logistic, integer initialize)."
             results =learn_gamma_nlopt(data; x0=x0, initialize=initialize, 
-                lambda=lambda, prior_J=prior_J, prior_theta=prior_theta, prior_gamma=prior_gamma, epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma,
+                lambda=lambda_eff, prior_J=prior_J, prior_theta=prior_theta, prior_gamma=prior_gamma, epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma,
                 alg=nlopt_alg, maxtime=maxtime, maxeval=maxeval, stop_tol...)
+            info = (x_init=results.x_start, gamma_init=NaN, restarts=NamedTuple[])
         elseif opt_pkg == :Optim
             if fixed == false
-                results = learn_gamma_optim(data; initialize=initialize, 
-                    lambda=lambda, prior_J=prior_J, prior_theta=prior_theta, prior_gamma=prior_gamma, 
+                results, info = learn_gamma_optim(data; initialize=initialize, 
+                    lambda=lambda_eff, prior_J=prior_J, prior_theta=prior_theta, prior_gamma=prior_gamma, 
                     epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma, 
+                    gamma_param=gamma_param, gamma_init=gamma_min_empirical, nat_var=nat_var,
+                    n_restarts=n_restarts, iterations=iterations,
+                    checkpoint=checkpoint, checkpoint_every=checkpoint_every,
                     alg=optim_alg, stop_tol...)
             else
-                results = learn_fixed_optim(data; initialize=initialize, 
-                    lambda=lambda, prior_J=prior_J, prior_theta=prior_theta,
-                    epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma, 
+                results, info = learn_fixed_optim(data; initialize=initialize, 
+                    lambda=lambda_eff, prior_J=prior_J, prior_theta=prior_theta,
+                    epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma, nat_var=nat_var, iterations=iterations,
+                    checkpoint=checkpoint, checkpoint_every=checkpoint_every,
                     alg=optim_alg, stop_tol...)
             end
         end
 
-        gamma_min_empirical = estimate_gamma(data)
         num_params = length(results.minimizer)
         model_settings = (weight=weight, fixed=fixed, whiten=whiten, extreme=extreme, d=d, initialize=initialize,
                             lambda=lambda, prior_J=prior_J, prior_theta=prior_theta, prior_gamma=prior_gamma, 
-                            epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma, num_params=num_params)
+                            epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma, num_params=num_params,
+                            lambda_relative=lambda_relative, lambda_eff=lambda_eff, gamma_param=gamma_param,
+                            n_restarts=n_restarts, iterations=iterations, n_train_rounds=length(times),
+                            gamma_init=info.gamma_init)
 
-        return results, model_settings, gamma_min_empirical, data, pca
+        info = merge(info, (diag_init=diag_init, nat_var=nat_var))
+        return results, model_settings, gamma_min_empirical, data, pca, info
     end
 
     export learn

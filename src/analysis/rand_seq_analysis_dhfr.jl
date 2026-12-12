@@ -110,15 +110,16 @@ function rand_seq_analysis_dhfr(file_wt, file_rounds, file_nat, rand_seq, model_
         whiten = settings.whiten
         weight = settings.weight
         extreme = settings.extreme
-        lambda = settings.lambda
+        lambda = lambda_eff(settings)
+        gp = gamma_param(settings)
         epsilon_J = settings.epsilon_J
         epsilon_sigma = settings.epsilon_sigma
 
         #random sequences log-likelihood
         fig, ax = subplots(1, length(times), 6)
         for i in eachindex(times)
-            ll_random = log_likelihood_variants(x_opt, data_random, i, lambda, epsilon_J, epsilon_sigma)
-            ll_data = log_likelihood_variants(x_opt, data_data, i, lambda, epsilon_J, epsilon_sigma)
+            ll_random = log_likelihood_variants(x_opt, data_random, i, lambda, epsilon_J, epsilon_sigma; gamma_param=gp)
+            ll_data = log_likelihood_variants(x_opt, data_data, i, lambda, epsilon_J, epsilon_sigma; gamma_param=gp)
             ax[i].hist(ll_random, weights=data_random.round[i].w, bins=30, alpha=0.5, density=true, label="random samples")
             ax[i].hist(ll_data, weights=data_data.round[i].w, bins=30, alpha=0.5, density=true, label="experimental samples")
             ax[i].set_title("Round $(times[i])")
@@ -191,8 +192,8 @@ function rand_seq_analysis_dhfr(file_wt, file_rounds, file_nat, rand_seq, model_
 
         # last_round_data_idx = data_data.round[end].w .> 0.0
         # last_round_random_idx = data_random.round[end].w .> 0.0
-        # ll_prob_traj_zero_data = log_likelihood_variants(x_opt, data_data, length(times), lambda, epsilon_J, epsilon_sigma)[last_round_data_idx]
-        # ll_prob_traj_zero_random = log_likelihood_variants(x_opt, data_random, length(times), lambda, epsilon_J, epsilon_sigma)[last_round_random_idx]
+        # ll_prob_traj_zero_data = log_likelihood_variants(x_opt, data_data, length(times), lambda, epsilon_J, epsilon_sigma; gamma_param=gp)[last_round_data_idx]
+        # ll_prob_traj_zero_random = log_likelihood_variants(x_opt, data_random, length(times), lambda, epsilon_J, epsilon_sigma; gamma_param=gp)[last_round_random_idx]
         # ll_prob_traj_data = ll_prob_traj_zero_data .- log.(data_data.round[end].w[last_round_data_idx]) ./ data_data.d
         # ll_prob_traj_random = ll_prob_traj_zero_random .- log.(data_random.round[end].w[last_round_random_idx]) ./ data_random.d
         # test_traj = MannWhitneyUTest(ll_prob_traj_data, ll_prob_traj_random)
@@ -241,8 +242,8 @@ function rand_seq_analysis_dhfr(file_wt, file_rounds, file_nat, rand_seq, model_
 
         last_round_data_idx = data_data.round[end].w .> 0.0
         last_round_random_idx = data_random.round[end].w .> 0.0
-        ll_prob_traj_zero_data = log_likelihood_variants(x_opt, data_data, length(times), lambda, epsilon_J, epsilon_sigma)[last_round_data_idx]
-        ll_prob_traj_zero_random = log_likelihood_variants(x_opt, data_random, length(times), lambda, epsilon_J, epsilon_sigma)[last_round_random_idx]
+        ll_prob_traj_zero_data = log_likelihood_variants(x_opt, data_data, length(times), lambda, epsilon_J, epsilon_sigma; gamma_param=gp)[last_round_data_idx]
+        ll_prob_traj_zero_random = log_likelihood_variants(x_opt, data_random, length(times), lambda, epsilon_J, epsilon_sigma; gamma_param=gp)[last_round_random_idx]
 
         fig_traj_zero, ax_traj_zero = subplots(1, length(times), 6)
 
@@ -258,10 +259,10 @@ function rand_seq_analysis_dhfr(file_wt, file_rounds, file_nat, rand_seq, model_
 
         for t in 1:length(times)-1
             ll_prob_traj_zero_data = transition_probability(x_opt, data_data, data_data, samples_data_ancestor_reconstruction, 
-                t, length(times), lambda, epsilon_J, epsilon_sigma; normalize_child=false, prior=false)
+                t, length(times), lambda, epsilon_J, epsilon_sigma; normalize_child=false, prior=false, gamma_param=gp)
 
             ll_prob_traj_zero_random = transition_probability(x_opt, data_data, data_random, samples_random_ancestor_reconstruction, 
-                t, length(times), lambda, epsilon_J, epsilon_sigma; normalize_child=false, prior=false)
+                t, length(times), lambda, epsilon_J, epsilon_sigma; normalize_child=false, prior=false, gamma_param=gp)
 
             test_traj_zero = MannWhitneyUTest(ll_prob_traj_zero_data, ll_prob_traj_zero_random)
             p_values_traj_zero[i,t+1] = pvalue(test_traj_zero; tail=:right)

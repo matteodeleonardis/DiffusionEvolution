@@ -35,8 +35,11 @@ function run_analysis_random_dhfr(;d, opt_pkg, output_root, contacts_file)
     #stopping criteria
     stop_tol = (g_abstol = 1.0e-4, x_abstol = 1.0e-5, x_reltol = 1.0e-5)
 
-    results, model_settings, gamma_min, data, pca = DiffusionEvolution.learn(file_nat, file0, [file1, file2, file3, file4, file5, file15], times;
+    # this simulated-data analysis keeps the original (pre-revision) optimization options
+    gamma_param = :logistic
+    results, model_settings, gamma_min, data, pca, info = DiffusionEvolution.learn(file_nat, file0, [file1, file2, file3, file4, file5, file15], times;
         whiten=whiten, extreme=extreme, weight=false, opt_pkg=opt_pkg, d=d, initialize=length(times), 
+        lambda_relative=false, gamma_param=gamma_param, n_restarts=1, 
         prior_J=prior_J, prior_theta=prior_theta, prior_gamma=prior_gamma,
         lambda=lambda, epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma, stop_tol...)
 
@@ -45,7 +48,7 @@ function run_analysis_random_dhfr(;d, opt_pkg, output_root, contacts_file)
     g_res = zeros(length(x_opt))
     ll_opt = DiffusionEvolution.optim_wrapper_gamma(x_opt, g_res, data, lambda, 
         prior_J, prior_theta, prior_gamma, 
-        epsilon_J, epsilon_sigma)
+        epsilon_J, epsilon_sigma; gamma_param=gamma_param)
     #if gamma is at the border, set gradient to zero
     if x_opt[end] <= 1e-12
         g_res[end] = 0.0
@@ -59,7 +62,7 @@ function run_analysis_random_dhfr(;d, opt_pkg, output_root, contacts_file)
     open(output_root * ".optimization.log", "w") do io
         print(io, "*** Optimization Results *** \n ", results, "\n")
         theta_opt = DiffusionEvolution.compute_theta(x_opt, d)
-        print(io, "Gamma: ", DiffusionEvolution.get_gamma(results.minimizer, d), "\n")
+        print(io, "Gamma: ", DiffusionEvolution.get_gamma(results.minimizer, d; param=gamma_param), "\n")
         print(io, "Gamma_min_empirical: ", gamma_min, "\n")
         print(io, "extrema |J|: ", extrema(abs.(J_opt)), "\n")
         print(io, "extrema |h|: ", extrema(abs.(theta_opt)), "\n")
@@ -83,14 +86,15 @@ function run_analysis_random_dhfr(;d, opt_pkg, output_root, contacts_file)
     @save output_root * ".settings.jld2" model_settings
 
     #plot inferred distribution
-    plot_distribution(x_opt, data, times, output_root; lambda=lambda, epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma)
+    plot_distribution(x_opt, data, times, output_root; lambda=lambda, epsilon_J=epsilon_J, epsilon_sigma=epsilon_sigma, gamma_param=gamma_param)
 
     #parameters as tensors
     fasta_wt = readfasta(file0)
     wt = aa2int.(uppercase(fasta_wt[1][2]))
     L = length(fasta_wt[1][2])
     A = 21
-    J_tens, h_tens, gamma = get_params_tens(x_opt, pca, d, epsilon_J, A, L; whiten=whiten, eps_warning=1.0e-4, set_zero=false)
+    J_tens, h_tens, gamma = get_params_tens(x_opt, pca, d, epsilon_J, A, L; whiten=whiten, eps_warning=1.0e-4, set_zero=false,
+        gamma_param=gamma_param)
 
     #computing scores
     frobenius_score_zerosumgauge, frobenius_score_zerosumgauge_apc, 

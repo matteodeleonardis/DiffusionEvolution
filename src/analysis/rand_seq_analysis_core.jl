@@ -214,17 +214,20 @@ function rand_seq_analysis_core(; dataset, phmm_label, file_wt, file_rounds, fil
         println("Model d=$d ($i/$nm)")
         x_opt = JLD2.load(model_pars[i])["x_opt"]
         settings = JLD2.load(replace(model_pars[i], ".pars.jld2" => ".settings.jld2"))["model_settings"]
-        lambda, epsilon_J, epsilon_sigma = settings.lambda, settings.epsilon_J, settings.epsilon_sigma
-        gammas[i] = get_gamma(x_opt, d)
-        train_times[i] = times[1:settings.initialize]
+        # effective likelihood floor (= settings.lambda for old models), γ parametrization
+        lambda, epsilon_J, epsilon_sigma = lambda_eff(settings), settings.epsilon_J, settings.epsilon_sigma
+        gp = gamma_param(settings)
+        n_train = n_train_rounds(settings)
+        gammas[i] = get_gamma(x_opt, d; param=gp)
+        train_times[i] = times[1:n_train]
 
         data_data = collect_data(x_pca_wt[1:d], x_pca_data[1:d, :], counts_data, times)
         data_random = collect_data(x_pca_wt[1:d], x_pca_random[1:d, :], w_random, times)
 
         # OU log-likelihood of every variant present at each round (former
         # rand_seq_log_likelihood figure); the last round gives the `ou` test
-        ou_ll_data[i] = [log_likelihood_variants(x_opt, data_data, t, lambda, epsilon_J, epsilon_sigma)[idx_data[t]] for t in 1:T]
-        ou_ll_random[i] = [log_likelihood_variants(x_opt, data_random, t, lambda, epsilon_J, epsilon_sigma)[idx_random[t]] for t in 1:T]
+        ou_ll_data[i] = [log_likelihood_variants(x_opt, data_data, t, lambda, epsilon_J, epsilon_sigma; gamma_param=gp)[idx_data[t]] for t in 1:T]
+        ou_ll_random[i] = [log_likelihood_variants(x_opt, data_random, t, lambda, epsilon_J, epsilon_sigma; gamma_param=gp)[idx_random[t]] for t in 1:T]
         p_ou[i], auc_ou[i] = test(ou_ll_data[i][T], ou_ll_random[i][T])
 
         # trajectory reconstruction from each earlier round (same sampling order as before)
@@ -234,16 +237,16 @@ function rand_seq_analysis_core(; dataset, phmm_label, file_wt, file_rounds, fil
         ou_traj_random[i] = Vector{Vector{Float64}}(undef, T - 1)
         for t in 1:T-1
             ou_traj_data[i][t] = transition_probability(x_opt, data_data, data_data, anc_children_data[i],
-                t, T, lambda, epsilon_J, epsilon_sigma; normalize_child=false, prior=false)
+                t, T, lambda, epsilon_J, epsilon_sigma; normalize_child=false, prior=false, gamma_param=gp)
             ou_traj_random[i][t] = transition_probability(x_opt, data_data, data_random, anc_children_random[i],
-                t, T, lambda, epsilon_J, epsilon_sigma; normalize_child=false, prior=false)
+                t, T, lambda, epsilon_J, epsilon_sigma; normalize_child=false, prior=false, gamma_param=gp)
             p_traj[i, t], auc_traj[i, t] = test(ou_traj_data[i][t], ou_traj_random[i][t])
         end
 
         # Gaussian baselines in the same d-dim PCA space
         Xd_last = x_pca_data[1:d, last_data]
         Xr_last = x_pca_random[1:d, last_random]
-        w_train = vec(sum(w_rounds[:, 1:settings.initialize], dims=2))
+        w_train = vec(sum(w_rounds[:, 1:n_train], dims=2))
         mu_s, S_s = fit_regularized_gaussian(x_pca_data[1:d, :], w_train, lambda, epsilon_sigma)
         static_ll_data[i] = gaussian_ll_per_dim(Xd_last, mu_s, S_s)
         static_ll_random[i] = gaussian_ll_per_dim(Xr_last, mu_s, S_s)
