@@ -254,74 +254,165 @@ end
 
 
 """
-    spectrum_is_separated(J, rtol)
-
-Whether the eigenvalues of the symmetric `J` are separated enough for the reverse pass of
-`eigen` to be accurate: the smallest gap between consecutive eigenvalues is larger than
-`rtol * max|ω|`. The derivative of the eigenvectors carries a factor `1/(ω_i - ω_j)`, so
-it is `Inf`/`NaN` for a degenerate spectrum (`J = I`, i.e. `initialize = 0`) and
-inaccurate just above it. Not differentiated through: it only selects the code path, and
-both paths return the same value.
-"""
-function spectrum_is_separated(J, rtol::Float64)
-    Zygote.ignore_derivatives() do
-        ω = eigvals(Symmetric(J))         # sorted ascending
-        length(ω) < 2 && return true
-        scale = maximum(abs, ω)
-        return minimum(diff(ω)) > rtol * max(scale, eps())
-    end
-end
-
-
-"""
-    ou_data_term(J, θ, γ, data, λ, ϵ_Σ; gap_rtol=1e-8)
+    ou_data_term(J, θ, γ, data, λ, ϵ_Σ)
 
 Sum over the rounds of `(log det Σ_t + d log 2π + Σ_s w_s (x_s-μ_t)' Σ_t^{-1} (x_s-μ_t)) / d`,
 the data part of the objective of `log_likelihood_gamma` / `log_likelihood_fixed`.
 
 Computed from a single symmetric eigendecomposition `J = V diag(ω) V'`, which every round
-shares. In that basis `Λ_t = V diag(e_t) V'` with `e_t = exp(-γ t ω)` and
+shares. With `u = γ t` every round-`t` quantity is a scalar function of `J`, diagonal in
+that basis:
 
-    Σ_t = V diag( (1-λ)(1 - e_t²)/ω + λ + ϵ_Σ ) V'
+    Σ_t        = g_t(J),   g_t(ω) = (1-λ)(1 - e^{-2uω})/ω + λ + ϵ_Σ
+    μ_t - x0   = h_t(J) b, h_t(ω) = 1 - e^{-uω},      b = θ - x0
 
-exactly (V is orthogonal, so the `λI` and `ϵ_Σ I` floors are diagonal in it too), so the
-log-determinant and the quadratic form are sums over the d modes. This replaces one matrix
-exponential and two Cholesky factorizations per round — and, in the reverse pass, the
-derivative of the matrix exponential — by one eigendecomposition per evaluation.
-
-The samples enter only through the sufficient statistics `data.stats` (`RoundStats`, built
-once when the `Data` is created): with `a_t = μ_t - x0 = (I-Λ_t)(θ - x0)`,
+so the log-determinant and the quadratic form are sums over the d modes. The samples enter
+only through the sufficient statistics `data.stats` (`RoundStats`): with `a_t = μ_t - x0`,
 
     Σ_s w_s (x_s-μ_t)(x_s-μ_t)' = C_t - m_t a_t' - a_t m_t' + wsum a_t a_t'
 
-and only the diagonal of that matrix in the eigenbasis is needed. One evaluation therefore
-costs O(d³) per round instead of O(d² M) — independent of the number of samples. This is
-exact, not an approximation: there is nothing a minibatch of the samples could save.
+and the data term of round t is (`k = 1/g`, `p = k h`, `r = k h²`)
 
-When the spectrum of `J` is degenerate (see `spectrum_is_separated`) the eigendecomposition
-has no usable derivative, and `ou_data_term_dense` is used instead: same value, same
-gradient, only slower.
+    log det g(J) + tr(k(J) C) - 2 m' p(J) b + wsum b' r(J) b.
+
+One evaluation costs O(d³) per round, independent of the number of samples, and is exact.
+
+The gradient is not obtained by differentiating `eigen` (its reverse pass carries
+`1/(ω_i - ω_j)` and breaks down when two eigenvalues of `J` come close, which the fits do
+reach at large d: a couple of modes collapse onto the `ϵ_J` floor). It is given by the
+adjoint below (`ou_data_term_eval`) through the Daleckii–Krein formula
+`∂ tr(f(J) M) / ∂J = V (F ∘ V'MV) V'`, with the Loewner matrix
+`F_ij = (f(ω_i) - f(ω_j)) / (ω_i - ω_j)` (`f'` on and near the diagonal), which is
+well defined for any spectrum, degenerate included (`J = I`).
 """
-function ou_data_term(J, θ, γ, data::Data, λ::Float64, ϵ_Σ::Float64; gap_rtol::Float64=1.0e-8)
+ou_data_term(J, θ, γ, data::Data, λ::Float64, ϵ_Σ::Float64) =
+    first(ou_data_term_eval(J, θ, γ, data, λ, ϵ_Σ; grad=false))
 
-    spectrum_is_separated(J, gap_rtol) || return ou_data_term_dense(J, θ, γ, data, λ, ϵ_Σ)
+Zygote.@adjoint function ou_data_term(J, θ, γ, data::Data, λ::Float64, ϵ_Σ::Float64)
+    ll, g = ou_data_term_eval(J, θ, γ, data, λ, ϵ_Σ; grad=true)
+    return ll, Δ -> (Δ .* g.J, Δ .* g.θ, Δ * g.γ, nothing, nothing, nothing)
+end
 
-    E = eigen(Symmetric(J))
+
+# Taylor coefficients of φ(z) = (1 - e^{-z})/z = Σ_n (-z)^n/(n+1)! and of φ'(z)
+const PHI_COEF = Tuple((-1.0)^n / factorial(n + 1) for n in 0:12)
+const DPHI_COEF = Tuple(n * PHI_COEF[n+1] for n in 1:12)
+
+"""
+    phi_and_derivative(z)
+
+`φ(z) = (1 - e^{-z})/z` and `φ'(z)`, accurate also for small |z| (series below 0.1).
+"""
+function phi_and_derivative(z::Float64)
+    abs(z) < 0.1 && return evalpoly(z, PHI_COEF), evalpoly(z, DPHI_COEF)
+    em = expm1(-z)
+    return -em / z, (z * exp(-z) + em) / z^2
+end
+
+
+"""
+    ou_mode_functions(ω, u, λ, c)
+
+Per-mode values of `g(ω) = (1-λ)(1 - e^{-2uω})/ω + c` and `h(ω) = 1 - e^{-uω}` with their
+derivatives in ω and in u.
+"""
+function ou_mode_functions(ω::AbstractVector{Float64}, u::Float64, λ::Float64, c::Float64)
+    n = length(ω)
+    g, gω, gu, h, hω, hu = (Vector{Float64}(undef, n) for _ in 1:6)
+    @inbounds for k in 1:n
+        w = ω[k]
+        φ, φp = phi_and_derivative(2u * w)
+        e = exp(-u * w)
+        g[k] = (1 - λ) * 2u * φ + c
+        gω[k] = (1 - λ) * (2u)^2 * φp
+        gu[k] = 2 * (1 - λ) * e^2
+        h[k] = -expm1(-u * w)
+        hω[k] = u * e
+        hu[k] = w * e
+    end
+    return (; g, gω, gu, h, hω, hu)
+end
+
+
+"""
+    ou_data_term_eval(J, θ, γ, data, λ, ϵ_Σ; grad)
+
+Value of `ou_data_term` and, with `grad = true`, its gradient `(J=, θ=, γ=)` (the J one as
+a symmetric matrix, `dL = tr(J̄ dJ)`).
+"""
+function ou_data_term_eval(J, θ, γ, data::Data, λ::Float64, ϵ_Σ::Float64; grad::Bool)
+
+    d = data.d
+    E = eigen(Symmetric(Matrix{Float64}(J)))
     ω, V = E.values, E.vectors
-    Vθ0 = V' * (θ .- data.x0)        # θ - x0 in the eigenbasis
+    β = V' * (θ .- data.x0)                  # b = θ - x0 in the eigenbasis
+    c = λ + ϵ_Σ
+    γf = Float64(γ)
 
     ll = 0.0
+    Mbar = grad ? zeros(d, d) : nothing      # J̄ in the eigenbasis
+    θbar = zeros(d)
+    γbar = 0.0
     for t in eachindex(data.round)
         s = data.stats[t]
-        e = exp.((-γ * data.time[t]) .* ω)
-        σ = (1.0 - λ) .* (1.0 .- e .^ 2) ./ ω .+ (λ + ϵ_Σ)
-        a = (1.0 .- e) .* Vθ0        # μ_t - x0 in the eigenbasis
-        q = diag_rotated(V, s.C) .- 2.0 .* ((V' * s.m) .* a) .+ s.wsum .* a .^ 2
-        ll += (sum(log, σ) + data.d*log2pi)/data.d
-        ll += sum(q ./ σ)/data.d
-    end
+        u = γf * data.time[t]
+        f = ou_mode_functions(ω, u, λ, c)
+        m̂ = V' * s.m
+        Ĉ = grad ? V' * (s.C * V) : nothing
+        Cd = grad ? diag(Ĉ) : diag_rotated(V, s.C)
+        k = 1.0 ./ f.g
+        p = k .* f.h
+        r = p .* f.h
+        ll += (sum(log, f.g) + dot(k, Cd) - 2.0 * sum(p .* β .* m̂) + s.wsum * dot(r, β .^ 2) + d * log2pi) / d
+        grad || continue
 
-    return ll
+        kω = -f.gω .* k .^ 2
+        ku = -f.gu .* k .^ 2
+        pω = kω .* f.h .+ k .* f.hω
+        pu = ku .* f.h .+ k .* f.hu
+        rω = pω .* f.h .+ p .* f.hω
+        ru = pu .* f.h .+ p .* f.hu
+        γbar += data.time[t] * (dot(f.gu, k) + dot(ku, Cd) - 2.0 * sum(pu .* β .* m̂) + s.wsum * dot(ru, β .^ 2))
+        θbar .+= -2.0 .* p .* m̂ .+ (2.0 * s.wsum) .* r .* β
+        accumulate_loewner!(Mbar, ω, u > 0 ? inv(u) : Inf, f.gω .* k, k, kω, p, pω, r, rω, Ĉ, β, m̂, s.wsum)
+    end
+    grad || return ll, nothing
+
+    Jbar = V * Mbar * V'
+    Jbar = (Jbar .+ Jbar') ./ (2d)
+    return ll, (J=Jbar, θ=(V * θbar) ./ d, γ=γbar / d)
+end
+
+
+"""
+    accumulate_loewner!(Mbar, ω, scale, logdiag, k, kω, p, pω, r, rω, Ĉ, β, m̂, W)
+
+Add to `Mbar` the eigenbasis gradient of one round,
+`Diag(g'/g) + K∘Ĉ - P∘(β m̂' + m̂ β') + W R∘(β β')`, where K, P, R are the Loewner matrices
+of k, p, r. A divided difference is used when `|ω_i - ω_j| > 1e-5 s`, with
+`s = max(|ω_i|, |ω_j|, scale)` the scale on which the mode functions vary (`scale = 1/u`),
+and the mean of the two derivatives otherwise; both are accurate to ~1e-10 relative.
+"""
+function accumulate_loewner!(Mbar, ω, scale, logdiag, k, kω, p, pω, r, rω, Ĉ, β, m̂, W)
+    n = length(ω)
+    @inbounds for j in 1:n, i in 1:n
+        if i == j
+            Mbar[i, i] += logdiag[i] + kω[i] * Ĉ[i, i] - 2.0 * pω[i] * β[i] * m̂[i] + W * rω[i] * β[i]^2
+            continue
+        end
+        Δ = ω[i] - ω[j]
+        if abs(Δ) > 1.0e-5 * max(abs(ω[i]), abs(ω[j]), scale)
+            K = (k[i] - k[j]) / Δ
+            P = (p[i] - p[j]) / Δ
+            R = (r[i] - r[j]) / Δ
+        else
+            K = 0.5 * (kω[i] + kω[j])
+            P = 0.5 * (pω[i] + pω[j])
+            R = 0.5 * (rω[i] + rω[j])
+        end
+        Mbar[i, j] += K * Ĉ[i, j] - P * (β[i] * m̂[j] + m̂[i] * β[j]) + W * R * β[i] * β[j]
+    end
+    return Mbar
 end
 
 
@@ -337,8 +428,8 @@ diag_rotated(V, C) = vec(sum((V' * C) .* V', dims=2))
     ou_data_term_dense(J, θ, γ, data, λ, ϵ_Σ)
 
 `ou_data_term` through a matrix exponential and a Cholesky factorization per round (the
-original formulation). Kept as the fallback for a degenerate spectrum of `J`, and as the
-reference the eigenvalue path is tested against.
+original formulation). Much slower, kept only as the reference `ou_data_term` is tested
+against.
 """
 function ou_data_term_dense(J, θ, γ, data::Data, λ::Float64, ϵ_Σ::Float64)
 

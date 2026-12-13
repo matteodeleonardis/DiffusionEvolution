@@ -57,6 +57,8 @@ RESUME=0
 # continued (the g_abstol of the training scripts, see src/analysis/train_and_analysis_*.jl)
 RESUME_TOL_DEFAULT="1.0e-4"
 RESUME_TOL="$RESUME_TOL_DEFAULT"
+# --delete: allow a fresh training to overwrite models that are already trained
+DELETE=0
 USE_PCA_CACHE=1
 KEEP_PCA_CACHE=0
 DRY_RUN=0
@@ -104,6 +106,10 @@ Options:
                         is skipped too, instead of being continued
   --resume-tol TOL      gradient tolerance of that convergence test (default: 1.0e-4,
                         the g_abstol of the training scripts)
+  --delete              retrain from scratch and overwrite models that are already
+                        trained (or have a checkpoint). Without --delete or --resume
+                        the script refuses to start the training stage if any model
+                        it would train already exists. Not compatible with --resume
   --dry-run             print what would run, run nothing
   --list                print the plan and exit
   -h, --help            this message
@@ -113,8 +119,8 @@ Environment:
               A shim is put first on PATH so the Julia subprocesses that the CLI
               starts use it too. Default: julia
 
-Everything is written under results/<mdhfr|pse1>/<run-dir>[_lastout]/; existing runs are
-never overwritten unless you pass the same --run-dir again. Per-job output is in
+Everything is written under results/<mdhfr|pse1>/<run-dir>[_lastout]/; trained models
+are never overwritten unless you pass --delete (or continued with --resume). Per-job output is in
 <job dir>/stdout.log and stderr.log, and a run log in results/<run-dir>.log.
 EOF
 }
@@ -147,6 +153,7 @@ while [ $# -gt 0 ]; do
         --threads-per-job) THREADS_PER_JOB="$2"; shift 2 ;;
         --resume)          RESUME=1; shift ;;
         --resume-tol)      RESUME_TOL="$2"; shift 2 ;;
+        --delete)          DELETE=1; shift ;;
         --keep-pca-cache)  KEEP_PCA_CACHE=1; shift ;;
         --no-pca-cache)    USE_PCA_CACHE=0; shift ;;
         --dry-run)         DRY_RUN=1; shift ;;
@@ -156,6 +163,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if [ "$RESUME" = "1" ] && [ "$DELETE" = "1" ]; then
+    echo "ERROR: --resume and --delete are mutually exclusive (continue the trained models, or overwrite them)" >&2
+    exit 2
+fi
 case "$GAMMA" in yes|no) ;; *) echo "--gamma must be yes or no" >&2; exit 2 ;; esac
 for v in $VARIANTS; do
     case "$v" in full|lastout) ;; *) echo "--variants must be full and/or lastout" >&2; exit 2 ;; esac
@@ -412,6 +423,38 @@ if [ "$missing" = "1" ]; then
     echo "Install the data/ directory first (see DiffusionEvolution_reproduction_guide.md)." >&2
     exit 1
 fi
+
+# Guard against overwriting trained models by accident (e.g. forgetting --resume): a
+# fresh training of a model that is already trained, or has a checkpoint of a killed run,
+# needs an explicit --delete.
+case " $STAGES " in
+    *" train "*)
+        if [ "$RESUME" = "0" ] && [ "$DELETE" = "0" ]; then
+            existing=()
+            for spec in "${train_specs[@]}"; do
+                IFS=':' read -r _k ds variant d <<< "$spec"
+                prefix="$(model_prefix "$ds")"
+                output_root="$REPO_ROOT/results/$(results_subdir "$ds")/$(variant_dir "$variant")/${prefix}_${d}/${prefix}_${d}"
+                found=""
+                for ext in pars.jld2 done checkpoint.jld2; do
+                    [ -f "${output_root}.$ext" ] && found="$found .$ext"
+                done
+                [ -n "$found" ] && existing+=("${output_root#"$REPO_ROOT/"}  ($found )")
+            done
+            if [ "${#existing[@]}" -gt 0 ]; then
+                {
+                    echo "WARNING: ${#existing[@]} of the ${#train_specs[@]} models to train already exist and would be overwritten:"
+                    printf '  %s\n' "${existing[@]}"
+                    echo
+                    echo "Nothing was run. Re-run with"
+                    echo "  --resume   to skip the finished models and continue the killed ones, or"
+                    echo "  --delete   to retrain them from scratch, overwriting the existing models."
+                } >&2
+                exit 1
+            fi
+        fi
+        ;;
+esac
 
 if [ "$DRY_RUN" = "1" ]; then
     echo "[dry run] would run, in this order:"

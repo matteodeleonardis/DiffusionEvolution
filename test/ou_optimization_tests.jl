@@ -105,6 +105,42 @@ end
         end
     end
 
+    @testset "ou_data_term gradient: degenerate and near-degenerate spectra of J" begin
+        # the fits at large d reach J with eigenvalues collapsed onto the ϵ_J floor: the
+        # gradient (Loewner adjoint) must stay exact there, and for J = I
+        rng = MersenneTwister(21)
+        for d in (1, 4, 9)
+            data = synthetic_data(d; M=150, times=[1, 3, 15], seed=d)
+            Q = Matrix(qr(randn(rng, d, d)).Q)
+            spectra = Dict(
+                :generic => sort(exp.(2 .* randn(rng, d))),
+                :identity => ones(d),
+                :collapsed => sort([fill(1e-9, min(2, d)) .+ [0.0, 3e-8][1:min(2, d)]; exp.(randn(rng, d - min(2, d)))]),
+                :clustered => sort([fill(0.7, min(3, d)) .+ 1e-7 .* (0:min(3, d)-1); exp.(randn(rng, d - min(3, d)))]),
+            )
+            for (name, ω) in spectra
+                x = zeros(DE.npars_gamma(d))
+                DE.set_J_parameters!(x, Q * Diagonal(ω) * Q', d)
+                x[DE.Hindex(1, d):DE.Hindex(d, d)] .= data.x0 .+ 0.5 .* randn(rng, d)
+                x[DE.gamma_index(d)] = log(2e-2)
+                for (λ, ϵ_J) in ((1e-4, 0.0), (0.3, 1e-9))
+                    J_of(p) = DE.compute_J(p, d, ϵ_J)
+                    f(p) = DE.ou_data_term(J_of(p), DE.compute_theta(p, d), DE.get_gamma(p, d; param=:exp), data, λ, 1e-12)
+                    f_dense(p) = DE.ou_data_term_dense(J_of(p), DE.compute_theta(p, d), DE.get_gamma(p, d; param=:exp), data, λ, 1e-12)
+                    g = DE.Zygote.gradient(f, x)[1]
+                    @test all(isfinite, g)
+                    @test f(x) ≈ f_dense(x) rtol = 1e-9
+                    @test g ≈ DE.Zygote.gradient(f_dense, x)[1] rtol = 1e-6 atol = 1e-8
+                    @test g ≈ fd_gradient(f, x; h=1e-6) rtol = 1e-4 atol = 1e-6
+                    # fixed-γ objective (γ is a constant, not a parameter)
+                    f1(p) = DE.ou_data_term(J_of(p), DE.compute_theta(p, d), 1.0, data, λ, 1e-12)
+                    f1_dense(p) = DE.ou_data_term_dense(J_of(p), DE.compute_theta(p, d), 1.0, data, λ, 1e-12)
+                    @test DE.Zygote.gradient(f1, x)[1] ≈ DE.Zygote.gradient(f1_dense, x)[1] rtol = 1e-6 atol = 1e-8
+                end
+            end
+        end
+    end
+
     @testset "subdata keeps the statistics consistent" begin
         data = synthetic_data(6; M=120)
         sub = DE.subdata(data, 3)
