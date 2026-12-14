@@ -1,5 +1,12 @@
 import Pkg
-Pkg.activate("..")
+Pkg.activate(joinpath(@__DIR__, ".."))
+
+# Inputs are read relative to the repository. DE_RUN_DIR picks the run under
+# results/pse1/ (default: run0, the paper run); DE_FIG_OUTDIR the folder the
+# figures are written to (default: the current directory).
+const REPO = normpath(joinpath(@__DIR__, "..", "..", ".."))
+const RUN_DIR = get(ENV, "DE_RUN_DIR", "run0")
+const FIG_OUTDIR = mkpath(get(ENV, "DE_FIG_OUTDIR", pwd()))
 
 using MultivariateStats, JLD2, PyPlot, FastaIO, LaTeXStrings, StatsBase, LinearAlgebra
 using DiffusionEvolution: process_data, get_gamma, compute_parameters, compute_J, lambda_eff
@@ -35,8 +42,8 @@ function collect_model_params_files(base_dir::AbstractString)
 end
 
 function main()
-    file_model_params = collect_model_params_files("/home/students/s301803/CODE/DiffusionEvolution/results/pse1/run0")
-    d_labels = [parse(Int, split(split(f, "/")[10], "_")[4]) for f in file_model_params]
+    file_model_params = collect_model_params_files(joinpath(REPO, "results", "pse1", RUN_DIR))
+    d_labels = [parse(Int, split(split(basename(f), ".")[1], "_")[4]) for f in file_model_params]
 
     #load data
     data_dir = joinpath(@__DIR__, "../../../data")
@@ -100,7 +107,7 @@ function main()
         ax_scatter[2,i].set_title("d=$d")
     end
 
-    fig_scatter.savefig("pse1_cov_empirical_vs_model.scatter.png", format="png", bbox_inches="tight")
+    fig_scatter.savefig(joinpath(FIG_OUTDIR, "pse1_cov_empirical_vs_model.scatter.png"), format="png", bbox_inches="tight")
 
     fig_cov, ax_cov = subplots(1, 2, 6)
     ax_cov[1].plot(d_labels, cov_corr_equilibrium, marker="o", label="equilibrium")
@@ -117,7 +124,7 @@ function main()
     ax_cov[2].set_ylabel("average squadred difference")
 
     #ax_cov.set_title("Model vs empirical covariance at last round")
-    fig_cov.savefig("pse1_cov_empirical_vs_model.png", format="png", bbox_inches="tight")
+    fig_cov.savefig(joinpath(FIG_OUTDIR, "pse1_cov_empirical_vs_model.png"), format="png", bbox_inches="tight")
 end
 
 main()

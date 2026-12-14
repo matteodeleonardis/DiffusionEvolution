@@ -16,9 +16,11 @@ input_txt = length(ARGS) >= 1 ? ARGS[1] :
 
 model_label = split(input_txt, "/")[end-1]
 
-# Save in the same folder as this script, with the same name as the txt file.
+# Save in the folder given as second argument (default: the folder of this script),
+# with the same name as the txt file.
+output_dir = length(ARGS) >= 2 ? mkpath(ARGS[2]) : @__DIR__
 output_svg = joinpath(
-    @__DIR__,
+    output_dir,
     model_label * "_" * splitext(basename(input_txt))[1] * "_significance_map.svg",
 )
 

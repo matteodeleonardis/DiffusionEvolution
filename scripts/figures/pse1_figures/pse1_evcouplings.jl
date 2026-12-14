@@ -1,5 +1,12 @@
 import Pkg
-Pkg.activate("..")
+Pkg.activate(joinpath(@__DIR__, ".."))
+
+# Inputs are read relative to the repository. DE_RUN_DIR picks the run under
+# results/pse1/ (default: run0, the paper run); DE_FIG_OUTDIR the folder the
+# figures are written to (default: the current directory).
+const REPO = normpath(joinpath(@__DIR__, "..", "..", ".."))
+const RUN_DIR = get(ENV, "DE_RUN_DIR", "run0")
+const FIG_OUTDIR = mkpath(get(ENV, "DE_FIG_OUTDIR", pwd()))
 
 using DiffusionEvolution: compare_new_contacts, compare_new_contacts_combined
 using JLD2, PyPlot
@@ -7,11 +14,11 @@ using JLD2, PyPlot
 import PyPlot.subplots
 subplots(x, y ,d; kwargs...) = PyPlot.subplots(x, y; figsize=(d*y, d*x), kwargs...)
 
-score_load = JLD2.load( "/home/matteo/Projects/DiffusionEvolution/results/pse1/ev_couplings/ev_couplings.score.jld2")
+score_load = JLD2.load( joinpath(REPO, "results/pse1/ev_couplings/ev_couplings.score.jld2"))
 ev_couplings_score = score_load["ev_couplings_score"]
 L = score_load["L"]
 
-contacts_file = "/home/matteo/Projects/DiffusionEvolution/data/pse1/contact_map.jld2"
+contacts_file = joinpath(REPO, "data/pse1/contact_map.jld2")
 true_contacts=JLD2.load(contacts_file)["contacts"]
 if true_contacts != true_contacts'
     true_contacts += true_contacts'
@@ -22,7 +29,7 @@ true_contacts = [true_contacts[i,j]>0 ? 1 : 0 for i in 1:size(true_contacts,1), 
 fig_plmdca, ax_plmdca = subplots(1, 1, 4)
 min_dist_intermediate = 12
 max_dist_intermediate = 23
-plmdca_score = JLD2.load("/home/matteo/Projects/DiffusionEvolution/results/pse1/plmdca/plmdca.score.jld2")["plmdca_score"]
+plmdca_score = JLD2.load(joinpath(REPO, "results/pse1/plmdca/plmdca.score.jld2"))["plmdca_score"]
 contacts_plmdca = []
 for i in 1:div(L,2)
     if true_contacts[plmdca_score[i][1], plmdca_score[i][2]] > 0
@@ -62,7 +69,7 @@ ax_plmdca.scatter(map(x->x[1], new_contacts), map(x->x[2], new_contacts), color=
 ax_plmdca.scatter([], [], color=colormap_contacts(1), label="real contact")
 ax_plmdca.legend()
 
-fig_plmdca.savefig("pse1_evcouplings_contacts_vs_plmdca.svg", format="svg", bbox_inches="tight")
+fig_plmdca.savefig(joinpath(FIG_OUTDIR, "pse1_evcouplings_contacts_vs_plmdca.svg"), format="svg", bbox_inches="tight")
 
 
 function collect_model_score_files(base_dir::AbstractString)
@@ -92,7 +99,7 @@ function collect_model_score_files(base_dir::AbstractString)
     return [p[2] for p in pairs]        # cut -f2-
 end
 
-file_model_scores = collect_model_score_files("/home/matteo/Projects/DiffusionEvolution/results/pse1/run0")
+file_model_scores = collect_model_score_files(joinpath(REPO, "results", "pse1", RUN_DIR))
 
 _, _, fig_n_contacts, ax_n_contacts, _, _, _, _ = compare_new_contacts(ev_couplings_score, true_contacts, file_model_scores, div(L,2), "OU", "Combined-MSA")
 
@@ -104,7 +111,7 @@ ax_n_contacts.legend(handles, labels)
 ax_n_contacts.set_title("Precision of Contact Predictions for PSE1")
 
 
-fig_n_contacts.savefig("pse1_evcouplings_n_contacts_compare.svg", format="svg", bbox_inches="tight")
+fig_n_contacts.savefig(joinpath(FIG_OUTDIR, "pse1_evcouplings_n_contacts_compare.svg"), format="svg", bbox_inches="tight")
 
 
  
@@ -121,4 +128,4 @@ ax_new_contacts_combined.set_xlabel("d")
 ax_new_contacts_combined.set_ylabel("number of contacts")
 ax_new_contacts_combined.set_title("Additional Contacts for PSE1\n vs PlmDCA")
 ax_new_contacts_combined.legend()
-fig_new_contacts_combined.savefig("pse1_evcouplings_new_contacts_ou_vs_combined_msa.svg", format="svg", bbox_inches="tight")
+fig_new_contacts_combined.savefig(joinpath(FIG_OUTDIR, "pse1_evcouplings_new_contacts_ou_vs_combined_msa.svg"), format="svg", bbox_inches="tight")

@@ -1,5 +1,12 @@
 import Pkg
-Pkg.activate("..")
+Pkg.activate(joinpath(@__DIR__, ".."))
+
+# Inputs are read relative to the repository. DE_RUN_DIR picks the run under
+# results/mdhfr/ (default: run0_pfam, the paper run); DE_FIG_OUTDIR the folder the
+# figures are written to (default: the current directory).
+const REPO = normpath(joinpath(@__DIR__, "..", "..", ".."))
+const RUN_DIR = get(ENV, "DE_RUN_DIR", "run0_pfam")
+const FIG_OUTDIR = mkpath(get(ENV, "DE_FIG_OUTDIR", pwd()))
 
 using DiffusionEvolution: compute_pca, compute_norm, corr_APC, compute_frob_norm
 using JLD2, PyPlot, NPZ, DelimitedFiles, LinearAlgebra, MultivariateStats, PlmDCA, PottsGauge
@@ -34,21 +41,21 @@ function collect_model_score_files(base_dir::AbstractString)
     return [p[2] for p in pairs]        # cut -f2-
 end
 
-file_model_scores = collect_model_score_files("/home/students/s301803/CODE/DiffusionEvolution/results/mdhfr/run0_pfam")
-low_rank_mf_dir = "/home/students/s301803/CODE/DiffusionEvolution/results/mdhfr/low_rank_mf"
-input_fasta = "/home/students/s301803/CODE/DiffusionEvolution/data/dhfr/mDHFR_clean.fasta"
-wt_fasta = "/home/students/s301803/CODE/DiffusionEvolution/data/dhfr/mDHFR.fasta"
+file_model_scores = collect_model_score_files(joinpath(REPO, "results", "mdhfr", RUN_DIR))
+low_rank_mf_dir = joinpath(REPO, "results/mdhfr/low_rank_mf")
+input_fasta = joinpath(REPO, "data/dhfr/mDHFR_clean.fasta")
+wt_fasta = joinpath(REPO, "data/dhfr/mDHFR.fasta")
 
 epsilon_rel=1.0e-8
 eps_warning=1.0e-4
 set_zero=false
 
-score_load = JLD2.load( "/home/students/s301803/CODE/DiffusionEvolution/results/mdhfr/plmdca/plmdca.score.jld2")
+score_load = JLD2.load( joinpath(REPO, "results/mdhfr/plmdca/plmdca.score.jld2"))
 plmdca_score = score_load["plmdca_score"]
 L = score_load["L"]
 A = 21
 
-contacts_file = "/home/students/s301803/CODE/DiffusionEvolution/data/dhfr/contact_map.npy"
+contacts_file = joinpath(REPO, "data/dhfr/contact_map.npy")
 true_contacts = npzread(contacts_file)
 true_contacts = [true_contacts[i,j]>0 ? 1 : 0 for i in 1:size(true_contacts,1), j in 1:size(true_contacts,2)]
 
@@ -220,7 +227,7 @@ ax_n_contacts.legend()
 ax_n_contacts.set_xlabel("d")
 ax_n_contacts.set_ylabel("positive predictions")
 ax_n_contacts.set_title("Precision of Contact Predictions for mDHFR")
-fig_n_contacts.savefig("mdhfr_n_contacts_comparison.svg", format="svg", bbox_inches="tight")
+fig_n_contacts.savefig(joinpath(FIG_OUTDIR, "mdhfr_n_contacts_comparison.svg"), format="svg", bbox_inches="tight")
 close(fig_n_contacts)
 
 fig_n_new_contacts_plmdca = figure()
@@ -235,5 +242,5 @@ ax_n_new_contacts_plmdca.legend(loc="center left", bbox_to_anchor=(1.05, 0.5))
 ax_n_new_contacts_plmdca.set_xlabel("d")
 ax_n_new_contacts_plmdca.set_ylabel("positive predictions")
 ax_n_new_contacts_plmdca.set_title("Additional Predicted Contacts (vs PlmDCA) for mDHFR")
-fig_n_new_contacts_plmdca.savefig("mdhfr_n_new_contacts_vs_plmdca.svg", format="svg", bbox_inches="tight")
+fig_n_new_contacts_plmdca.savefig(joinpath(FIG_OUTDIR, "mdhfr_n_new_contacts_vs_plmdca.svg"), format="svg", bbox_inches="tight")
 close(fig_n_new_contacts_plmdca)
