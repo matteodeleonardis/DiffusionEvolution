@@ -15,6 +15,14 @@ module DiffusionEvolution
     include("parameters.jl")
     export which_par
 
+    include("anisotropic_diffusion.jl")
+    export diffusion_kernel, ou_covariance, isotropic_diffusion, project_psd,
+           fit_diffusion, fit_diffusion_scale, mutational_diffusion
+
+    include("anisotropic_mobility.jl")
+    export MobilityRound, mobility_from_u, u_from_mobility, aniso_moments, aniso_cost,
+           aniso_objective, fit_mobility, check_mobility_gradient
+
     include("learn.jl")
     export learn_nlopt, iterative_maximization, optimize_pars_gd!, learn_optim, line_search_optimization
 

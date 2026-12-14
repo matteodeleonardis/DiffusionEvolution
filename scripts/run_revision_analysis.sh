@@ -20,6 +20,10 @@
 #   phmm_gauss    OU vs profile HMM vs Gaussian baselines (fitted on the training rounds,
 #                 and on the held-out round itself): p-values, AUCs and diagnostics, drawn
 #                 from the saved random-sequence analysis
+#   anisotropic   re-scores the last round with an anisotropic diffusion matrix D in place
+#                 of the isotropic one the model was fitted with, keeping its mean, J and
+#                 gamma: D = 2*gamma*I (the model as it stands), D from the site mutation
+#                 model, and D fitted in closed form on the training rounds
 #
 # Every computation runs first, then every figure. Figures go to
 #   results/<mdhfr|pse1>/<run-dir>/figures/
@@ -31,7 +35,7 @@ set -euo pipefail
 
 RUN_DIR="run_revision"
 DATASETS="dhfr pse1"
-STEPS_ALL="equilibrium low_rank_mf evcouplings rand_seq phmm_gauss"
+STEPS_ALL="equilibrium low_rank_mf evcouplings rand_seq phmm_gauss anisotropic"
 STEPS="$STEPS_ALL"
 CONTROLS="uniform profile site_mut"
 VARIANTS="full lastout"
@@ -56,14 +60,16 @@ Re-runs the analyses of the revision models and draws their figures:
   evcouplings   plmdca + comparison with the combined-MSA EVCouplings contacts
   rand_seq      random_seq_analysis per control + p-value significance maps
   phmm_gauss    OU vs pHMM vs Gaussian baselines figures (from the rand_seq output)
+  anisotropic   isotropic vs mutational vs fitted diffusion D (from the rand_seq output)
 
 Options:
   --run-dir NAME       run under results/<mdhfr|pse1>/ (default: run_revision; the
                        lastout models are read from <run-dir>_lastout)
   --datasets "dhfr pse1"     data sets (default: both)
   --steps "a b ..."    subset of: equilibrium low_rank_mf evcouplings rand_seq phmm_gauss
-                       (default: all)
-  --variants "full lastout"  model variants for equilibrium, rand_seq and phmm_gauss
+                       anisotropic (default: all)
+  --variants "full lastout"  model variants for equilibrium, rand_seq, phmm_gauss and
+                       anisotropic
                        (default: both; low_rank_mf and evcouplings use full only)
   --controls "uniform profile site_mut"   random controls (default: all three)
   --dims "10 100 ..."  draw the per-model figures only for these d (default: all models;
@@ -366,6 +372,25 @@ run_dataset() {
                 local tsv="$REPO_ROOT/results/$sub/$vdir/rand_seq_summary_$c.tsv"
                 [ "$DRY_RUN" = "0" ] && [ -f "$tsv" ] && mkdir -p "$out" && cp "$tsv" "$out/"
             done
+        done
+    fi
+
+    if has_step anisotropic; then
+        # every control the rand_seq step left in the run directory goes into one figure,
+        # so this step does not take --controls
+        local adims=()
+        [ -n "$DIMS" ] && read -r -a adims <<< "$DIMS"
+        for v in $VARIANTS; do
+            local vdir; vdir="$(variant_dir "$v")"
+            local out="$fig/anisotropic/$v"
+            if [ "$SKIP_EXISTING" = "1" ] && [ -z "$DIMS" ] && have_output "$out/anisotropic_diffusion.svg"; then
+                skip "$ds" "fig_anisotropic_$v" "figures exist"; continue
+            fi
+            if [ "$DRY_RUN" = "0" ] && ! have_output "$REPO_ROOT/results/$sub/$vdir/rand_seq_analysis_*.jld2"; then
+                skip "$ds" "fig_anisotropic_$v" "no rand_seq_analysis_*.jld2 in results/$sub/$vdir"; continue
+            fi
+            task "$ds" "fig_anisotropic_$v" julia_run "$FIG_SCRIPTS/anisotropic_run.jl" \
+                "$ds" "$vdir" "$v" "$out" ${adims+"${adims[@]}"}
         done
     fi
     return 0
