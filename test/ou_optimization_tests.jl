@@ -295,4 +295,53 @@ end
             @test isfile(joinpath(dir, "model.done")) && !isfile(ck)
         end
     end
+    @testset "transition probability: GEMM kernel vs per-parent loop" begin
+        # the former loop of transition_probability, kept here as the reference
+        function ref_max_logdensity(C, Λ, θ, Xp, wp, Xc; prior=false)
+            d = size(Xc, 1)
+            c0 = -0.5 * (logdet(C) + d * log(2π))
+            best = fill(-Inf, size(Xc, 2))
+            for p in axes(Xp, 2)
+                wp[p] == 0.0 && continue
+                μ = θ .+ Λ * (Xp[:, p] .- θ)
+                xμ = Xc .- μ
+                lp = c0 .- 0.5 .* vec(sum(xμ .* (C \ xμ), dims=1))
+                prior && (lp .+= log(wp[p]))
+                best .= max.(best, lp)
+            end
+            return best
+        end
+
+        rng = MersenneTwister(11)
+        for d in (3, 40)
+            B = randn(rng, d, d) ./ sqrt(d)
+            Σ = Symmetric(B * B' + 0.05I)
+            C = cholesky(Σ)
+            Λ = exp(-0.3 .* Matrix(Symmetric(B' * B + 0.1I)))
+            off = 50.0 .* ones(d)                 # far from the origin: tests the shift
+            θ = off .+ randn(rng, d)
+            Xp = off .+ 0.5 .* randn(rng, d, 301)
+            wp = rand(rng, 301); wp[1:7:end] .= 0.0   # some parents absent
+            Xc = off .+ 0.5 .* randn(rng, d, 57)
+            for prior in (false, true), bs in (16, 2048)
+                got = DE.max_transition_logdensity(C, Λ, θ, Xp, wp, Xc; prior=prior, blocksize=bs)
+                ref = ref_max_logdensity(C, Λ, θ, Xp, wp, Xc; prior=prior)
+                @test maximum(abs, got .- ref) < 1e-8 * max(1.0, maximum(abs, ref))
+            end
+        end
+
+        # end to end, through transition_probability on a synthetic model
+        d = 6
+        data = synthetic_data(d; M=150, times=[1, 2, 5])
+        x = vcat(0.3 .* randn(rng, DE.n_couplings(d)), data.x0 .+ 0.1 .* randn(rng, d), log(0.2))
+        λ, ϵ_J, ϵ_Σ = 0.01, 1e-9, 1e-12
+        J = DE.compute_J(x, d, ϵ_J); θ = DE.compute_theta(x, d)
+        Λt = DE.compute_lambda(J, DE.get_gamma(x, d; param=:exp), 3)
+        S = (1 - λ) .* DE.compute_sigma(J, Λt, d) + λ * I
+        C = cholesky(0.5 .* (S + S') + ϵ_Σ * I)
+        ch = 1:40
+        got = DE.transition_probability(x, data, data, ch, 2, 3, λ, ϵ_J, ϵ_Σ; gamma_param=:exp)
+        ref = ref_max_logdensity(C, Λt, θ, data.round[2].x, data.round[2].w, data.round[3].x[:, ch]) ./ d
+        @test maximum(abs, got .- ref) < 1e-10
+    end
 end

@@ -1,0 +1,23 @@
+import Pkg
+Pkg.activate(joinpath(@__DIR__, "..", ".."))
+
+using DiffusionEvolution
+
+# usage: julia dhfr_aniso_analysis.jl <d> <output_root> <full|lastout> <warm_root>
+#   Fit the anisotropic-mobility OU model (dx = -MΓ(x-θ)dt + sqrt(2M)dw, M diagonal),
+#   warm-started from the isotropic fit at <warm_root> (its .pars.jld2 / .settings.jld2 /
+#   .optimization.log), with the same hyperparameters and stopping rule.
+#   The PCA cache, if any, is read from DE_PCA_CACHE (see scripts/build_pca_cache.jl).
+#   DE_ANISO_U_PRIOR=gamma0 centres the u = log m prior on log γ0 instead of 0.
+length(ARGS) == 4 || error("usage: dhfr_aniso_analysis.jl <d> <output_root> <full|lastout> <warm_root>")
+d = parse(Int, ARGS[1])
+output_root = ARGS[2]
+variant = ARGS[3]
+variant in ("full", "lastout") || error("unknown variant $(variant): use full or lastout")
+warm_root = ARGS[4]
+pca_cache = get(ENV, "DE_PCA_CACHE", "")
+pca_cache = isempty(pca_cache) ? nothing : pca_cache
+u_prior = Symbol(get(ENV, "DE_ANISO_U_PRIOR", "zero"))   # zero | gamma0: centre of the u = log m prior
+
+run_aniso_analysis(dataset="dhfr", d=d, output_root=output_root, warm_root=warm_root,
+    lastout=(variant == "lastout"), pca_cache=pca_cache, u_prior=u_prior)

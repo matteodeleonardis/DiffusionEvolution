@@ -76,8 +76,9 @@ hamming_from_wt(Z, wt) = vec(sum(Z .!= wt, dims=1))
         model_pars, times, n_samples, seed, regenerate, n_samples_anc, n_pcs_saved=10)
 
 Compare the experimental sequences with a random control (`rand_seq` = :uniform,
-:profile or :site_mut) under every OU model in `model_pars` and under a profile HMM,
-and save the results in `rand_seq_analysis_<control>.jld2` next to the model folders.
+:profile, :site_mut, :pc_weighted_d<d> or :pc_profile_d<d>) under every OU model in
+`model_pars` and under a profile HMM, and save the results in
+`rand_seq_analysis_<control>.jld2` next to the model folders.
 
 Tests (one-sided Mann-Whitney, experimental > random; plus AUC):
   * `ou`       : OU log-likelihood of the last-round variants, round 0 -> last round
@@ -104,7 +105,7 @@ Saved per round: count-weighted PCA mean and covariance of data and random sampl
 (on all d_max components), from which the former moment-comparison figures follow.
 """
 function rand_seq_analysis_core(; dataset, phmm_label, file_wt, file_rounds, file_nat, rand_seq,
-        model_pars, times, n_samples, seed, regenerate, n_samples_anc, n_pcs_saved=10)
+        model_pars, times, n_samples, seed, regenerate, n_samples_anc, n_pcs_saved=10, dims=nothing)
 
     control = String(rand_seq)
     T = length(times)
@@ -116,7 +117,7 @@ function rand_seq_analysis_core(; dataset, phmm_label, file_wt, file_rounds, fil
     # later runs, so repeating this command compares the models against the same
     # control set and reproduces the same p-values.
     rand_samples, _, _, _ = get_random_samples(file_rounds, file_wt, rand_seq, dataset, times;
-        n_samples=n_samples, seed=seed, regenerate=regenerate)
+        n_samples=n_samples, seed=seed, regenerate=regenerate, file_nat=file_nat)
 
     # Reseed after the controls are in hand, whether they were generated or loaded,
     # so the ancestor subsampling below is reproducible too.
@@ -145,7 +146,20 @@ function rand_seq_analysis_core(; dataset, phmm_label, file_wt, file_rounds, fil
     # signs can differ from the PCA recomputed here.
     w_rounds = counts_data ./ sum(counts_data, dims=1)
     round_means = [x_pca_data * w_rounds[:, r] for r in axes(w_rounds, 2)]
-    pca_signs = infer_training_signs(model_pars, x_pca_wt, round_means, times)
+    # anisotropic fits share the PCA frame of the isotropic fit they were warm-started
+    # from: infer the signs from that one (the inference uses the isotropic γ)
+    sign_pars = map(model_pars) do p
+        st = JLD2.load(replace(p, ".pars.jld2" => ".settings.jld2"))["model_settings"]
+        is_fullnoise_settings(st) ? (isnothing(st.iso_root) ? p : st.iso_root * ".pars.jld2") :
+            is_aniso_settings(st) ? st.warm_root * ".pars.jld2" : p
+    end
+    pca_signs = infer_training_signs(sign_pars, x_pca_wt, round_means, times)
+    # `dims`: analyse only these model dimensions (the signs above still use every model)
+    if !isnothing(dims)
+        keep = [i for i in eachindex(model_pars) if dvals[i] in dims]
+        isempty(keep) && error("no model with d in $(dims)")
+        model_pars, dvals = model_pars[keep], dvals[keep]
+    end
     x_pca_wt = pca_signs .* x_pca_wt
     x_pca_random = pca_signs .* x_pca_random
     x_pca_data = pca_signs .* x_pca_data
@@ -217,8 +231,20 @@ function rand_seq_analysis_core(; dataset, phmm_label, file_wt, file_rounds, fil
         # effective likelihood floor (= settings.lambda for old models), γ parametrization
         lambda, epsilon_J, epsilon_sigma = lambda_eff(settings), settings.epsilon_J, settings.epsilon_sigma
         gp = gamma_param(settings)
+        aniso = is_aniso_settings(settings)
+        fulln = is_fullnoise_settings(settings)
         n_train = n_train_rounds(settings)
-        gammas[i] = get_gamma(x_opt, d; param=gp)
+        # anisotropic model: geometric mean of the mobilities
+        gammas[i] = fulln ? exp(sum(log, diag(full_M(x_opt, d))) / d) :
+            aniso ? exp(sum(aniso_u(x_opt, d)) / d) : get_gamma(x_opt, d; param=gp)
+        llv(data, t) = fulln ? log_likelihood_variants_full(x_opt, data, t, lambda, epsilon_J, epsilon_sigma) :
+            aniso ? log_likelihood_variants_aniso(x_opt, data, t, lambda, epsilon_J, epsilon_sigma) :
+            log_likelihood_variants(x_opt, data, t, lambda, epsilon_J, epsilon_sigma; gamma_param=gp)
+        trp(dp, dc, ch, t) = fulln ?
+            transition_probability_full(x_opt, dp, dc, ch, t, T, lambda, epsilon_J, epsilon_sigma) : aniso ?
+            transition_probability_aniso(x_opt, dp, dc, ch, t, T, lambda, epsilon_J, epsilon_sigma) :
+            transition_probability(x_opt, dp, dc, ch, t, T, lambda, epsilon_J, epsilon_sigma;
+                normalize_child=false, prior=false, gamma_param=gp)
         train_times[i] = times[1:n_train]
 
         data_data = collect_data(x_pca_wt[1:d], x_pca_data[1:d, :], counts_data, times)
@@ -226,8 +252,8 @@ function rand_seq_analysis_core(; dataset, phmm_label, file_wt, file_rounds, fil
 
         # OU log-likelihood of every variant present at each round (former
         # rand_seq_log_likelihood figure); the last round gives the `ou` test
-        ou_ll_data[i] = [log_likelihood_variants(x_opt, data_data, t, lambda, epsilon_J, epsilon_sigma; gamma_param=gp)[idx_data[t]] for t in 1:T]
-        ou_ll_random[i] = [log_likelihood_variants(x_opt, data_random, t, lambda, epsilon_J, epsilon_sigma; gamma_param=gp)[idx_random[t]] for t in 1:T]
+        ou_ll_data[i] = [llv(data_data, t)[idx_data[t]] for t in 1:T]
+        ou_ll_random[i] = [llv(data_random, t)[idx_random[t]] for t in 1:T]
         p_ou[i], auc_ou[i] = test(ou_ll_data[i][T], ou_ll_random[i][T])
 
         # trajectory reconstruction from each earlier round (same sampling order as before)
@@ -236,10 +262,8 @@ function rand_seq_analysis_core(; dataset, phmm_label, file_wt, file_rounds, fil
         ou_traj_data[i] = Vector{Vector{Float64}}(undef, T - 1)
         ou_traj_random[i] = Vector{Vector{Float64}}(undef, T - 1)
         for t in 1:T-1
-            ou_traj_data[i][t] = transition_probability(x_opt, data_data, data_data, anc_children_data[i],
-                t, T, lambda, epsilon_J, epsilon_sigma; normalize_child=false, prior=false, gamma_param=gp)
-            ou_traj_random[i][t] = transition_probability(x_opt, data_data, data_random, anc_children_random[i],
-                t, T, lambda, epsilon_J, epsilon_sigma; normalize_child=false, prior=false, gamma_param=gp)
+            ou_traj_data[i][t] = trp(data_data, data_data, anc_children_data[i], t)
+            ou_traj_random[i][t] = trp(data_data, data_random, anc_children_random[i], t)
             p_traj[i, t], auc_traj[i, t] = test(ou_traj_data[i][t], ou_traj_random[i][t])
         end
 

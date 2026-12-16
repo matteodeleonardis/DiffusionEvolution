@@ -7,10 +7,10 @@ out by the profile HMM). Computes and saves everything, draws no figure: see
 `rand_seq_analysis_core` in rand_seq_analysis_core.jl for what is saved and where.
 """
 function rand_seq_analysis_dhfr(file_wt, file_rounds, file_nat, rand_seq, model_pars;
-    n_samples=10000, seed=1234, regenerate=false, n_samples_anc=1000)
+    n_samples=10000, seed=1234, regenerate=false, n_samples_anc=1000, dims=nothing)
 
     return rand_seq_analysis_core(; dataset="dhfr", phmm_label="mdhfr", file_wt, file_rounds, file_nat,
-        rand_seq, model_pars, times=[1, 2, 3, 4, 5, 15], n_samples, seed, regenerate, n_samples_anc)
+        rand_seq, model_pars, times=[1, 2, 3, 4, 5, 15], n_samples, seed, regenerate, n_samples_anc, dims)
 end
 
 

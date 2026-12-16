@@ -31,8 +31,8 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 RUN_DIR_DEFAULT="run_revision"
 DIMS_DEFAULT="10 25 50 75 100 125 150 175 200 225 250 275 300 325 350 400 450 500 550 600"
-DATASETS_DEFAULT="dhfr pse1"
-CONTROLS_DEFAULT="uniform profile site_mut"
+DATASETS_DEFAULT="dhfr " #pse1"
+CONTROLS_DEFAULT="pc_weighted" #"uniform profile site_mut pc_profile"
 # plmdca --gamma: "yes" if gamma was learned (it is, in the revision), so that the
 # gamma summary plot is produced; "no" skips it.
 GAMMA_DEFAULT="yes"
@@ -48,7 +48,7 @@ DIMS="$DIMS_DEFAULT"
 DATASETS="$DATASETS_DEFAULT"
 CONTROLS="$CONTROLS_DEFAULT"
 GAMMA="$GAMMA_DEFAULT"
-STAGES="train analysis"
+STAGES="analysis"
 TRAIN_JOBS=""
 ANALYSIS_JOBS=""
 THREADS_PER_JOB=""
@@ -63,6 +63,15 @@ USE_PCA_CACHE=1
 KEEP_PCA_CACHE=0
 DRY_RUN=0
 LIST_ONLY=0
+# --model anisotropic: fit dx = -MΓ(x-θ)dt + sqrt(2M)dw (diagonal M) warm-started from the
+# isotropic fits in --warm-dir (src/learn_anisotropic.jl); default results dir run_anisotropic
+# --model fullnoise: the same with M = LL' full symmetric positive definite (src/learn_fullnoise.jl),
+# trained from scratch with the isotropic initialization (M = gamma0 I); default dir run_fullnoise
+MODEL="isotropic"
+WARM_DIR="run_revision"
+RUN_DIR_SET=0
+ANALYSES_SET=0
+CONTROLS_SET=0
 
 usage() {
     cat <<'EOF'
@@ -90,7 +99,18 @@ Options:
   --stages "train analysis"   which stages to run (default: both)
   --analyses "a b c"    subset of: plmdca low_rank_mf evcouplings J_divergence
                         random_seq_analysis   (default: all of them)
-  --controls "uniform profile site_mut"   random controls (default: all three)
+  --controls "uniform profile site_mut pc_weighted pc_profile"   random controls (default:
+                        the first three; --model fullnoise adds pc_weighted).
+                        pc_weighted: mutations on the sites the top-d PCs weight, tuned per
+                        round to the data's in-subspace fraction, substituted residue uniform
+                        over the 19 non-wild-type amino acids; one control and summary per d.
+                        pc_profile: as pc_weighted, but the substituted residue is drawn from
+                        the training rounds' per-site profile. The uniform residue of the
+                        other controls places residues never seen at that position (~8 per
+                        sequence for DHFR, ~13 for PSE1, against a median of 0 in the data),
+                        which a profile HMM alone detects (AUC 0.88 DHFR, 1.00 PSE1);
+                        pc_profile removes that first-order giveaway (AUC 0.55 DHFR at d=200)
+                        while leaving the signal in place (oracle 0.92). One control per d.
   --gamma yes|no        whether gamma was learned, for the plmdca summary plot
                         (default: yes; the revision learns gamma)
   --jobs N              parallel training jobs (default: cores / threads-per-job)
@@ -110,6 +130,20 @@ Options:
                         trained (or have a checkpoint). Without --delete or --resume
                         the script refuses to start the training stage if any model
                         it would train already exists. Not compatible with --resume
+  --model isotropic|anisotropic|fullnoise
+                        isotropic (default): the submitted model. anisotropic: the
+                        diagonal-mobility model dx = -MΓ(x-θ)dt + sqrt(2M)dw, each fit
+                        warm-started from the isotropic fit of the same data set,
+                        variant and d in --warm-dir (which must exist). Default run dir
+                        becomes run_anisotropic (lastout analyses: random_seq_analysis on it)
+                        fullnoise: the same with a full symmetric positive-definite M = LL',
+                        trained from scratch with the initialization of the isotropic fits
+                        (natural-sequence J, θ = 0) and M = γ0·I, γ0 = estimate_gamma; no
+                        warm start needed. Default run dir run_fullnoise; prior on the
+                        correlation factor from DE_FULLNOISE_PRIOR_N (default prior_J)
+  --warm-dir NAME       results subdirectory of the isotropic fits used as warm starts by
+                        --model anisotropic (default: run_revision, and
+                        run_revision_lastout for the lastout variant)
   --dry-run             print what would run, run nothing
   --list                print the plan and exit
   -h, --help            this message
@@ -140,13 +174,15 @@ fi
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --run-dir)         RUN_DIR="$2"; shift 2 ;;
+        --run-dir)         RUN_DIR="$2"; RUN_DIR_SET=1; shift 2 ;;
+        --model)           MODEL="$2"; shift 2 ;;
+        --warm-dir)        WARM_DIR="$2"; shift 2 ;;
         --variants)        VARIANTS="$2"; shift 2 ;;
         --dims)            DIMS="$2"; shift 2 ;;
         --datasets)        DATASETS="$2"; shift 2 ;;
         --stages)          STAGES="$2"; shift 2 ;;
-        --analyses)        ANALYSES="$2"; shift 2 ;;
-        --controls)        CONTROLS="$2"; shift 2 ;;
+        --analyses)        ANALYSES="$2"; ANALYSES_SET=1; shift 2 ;;
+        --controls)        CONTROLS="$2"; CONTROLS_SET=1; shift 2 ;;
         --gamma)           GAMMA="$2"; shift 2 ;;
         --jobs)            TRAIN_JOBS="$2"; shift 2 ;;
         --analysis-jobs)   ANALYSIS_JOBS="$2"; shift 2 ;;
@@ -168,6 +204,20 @@ if [ "$RESUME" = "1" ] && [ "$DELETE" = "1" ]; then
     exit 2
 fi
 case "$GAMMA" in yes|no) ;; *) echo "--gamma must be yes or no" >&2; exit 2 ;; esac
+case "$MODEL" in
+    isotropic) ;;
+    anisotropic)
+        [ "$RUN_DIR_SET" = "1" ] || RUN_DIR="run_anisotropic"
+        if [ "$ANALYSES_SET" = "0" ]; then
+            ANALYSES="plmdca low_rank_mf evcouplings J_divergence random_seq_analysis"
+        fi
+        ;;
+    fullnoise)
+        [ "$RUN_DIR_SET" = "1" ] || RUN_DIR="run_fullnoise"
+        [ "$CONTROLS_SET" = "1" ] || CONTROLS="uniform profile site_mut pc_weighted"
+        ;;
+    *) echo "--model must be isotropic, anisotropic or fullnoise" >&2; exit 2 ;;
+esac
 for v in $VARIANTS; do
     case "$v" in full|lastout) ;; *) echo "--variants must be full and/or lastout" >&2; exit 2 ;; esac
 done
@@ -231,7 +281,22 @@ julia_run() { "$JULIA_BIN" ${JULIA_EXTRA_ARGS+"${JULIA_EXTRA_ARGS[@]}"} "$@"; }
 results_subdir() { [ "$1" = "dhfr" ] && echo "mdhfr" || echo "$1"; }
 # file prefix of a model directory
 model_prefix()   { [ "$1" = "dhfr" ] && echo "mdhfr_analysis_d" || echo "pse1_analysis_d"; }
-train_script()   { [ "$1" = "dhfr" ] && echo "scripts/mdhfr/dhfr_analysis.jl" || echo "scripts/pse1/pse1_analysis.jl"; }
+train_script()   {
+    if [ "$MODEL" = "anisotropic" ]; then
+        [ "$1" = "dhfr" ] && echo "scripts/mdhfr/dhfr_aniso_analysis.jl" || echo "scripts/pse1/pse1_aniso_analysis.jl"
+    elif [ "$MODEL" = "fullnoise" ]; then
+        [ "$1" = "dhfr" ] && echo "scripts/mdhfr/dhfr_fullnoise_analysis.jl" || echo "scripts/pse1/pse1_fullnoise_analysis.jl"
+    else
+        [ "$1" = "dhfr" ] && echo "scripts/mdhfr/dhfr_analysis.jl" || echo "scripts/pse1/pse1_analysis.jl"
+    fi
+}
+# output root of the fit an anisotropic / full-noise one is warm-started from
+warm_root() {
+    local dir prefix
+    dir="$WARM_DIR"; [ "$2" = "lastout" ] && dir="${WARM_DIR}_lastout"
+    prefix="$(model_prefix "$1")"
+    echo "$REPO_ROOT/results/$(results_subdir "$1")/$dir/${prefix}_$3/${prefix}_$3"
+}
 # results directory of a training variant: <run-dir> for full, <run-dir>_lastout
 variant_dir()    { [ "$1" = "lastout" ] && echo "${RUN_DIR}_lastout" || echo "$RUN_DIR"; }
 # PCA cache shared by every dimension of one (data set, variant): the PCA of the natural
@@ -302,11 +367,13 @@ run_job() {
             # a fresh run must not pick up the checkpoint of an earlier, killed run
             rm -f "${output_root}.checkpoint.jld2" "${output_root}.done"
         fi
+        local extra_args=()
+        [ "$MODEL" = "anisotropic" ] && extra_args=("$(warm_root "$dataset" "$variant" "$d")")
         echo "[start] train $dataset $variant d=$d  -> $outdir"
         set +e
         DE_PCA_CACHE="$(pca_cache_file "$dataset" "$variant")" \
         julia_run --project="$REPO_ROOT" "$REPO_ROOT/$(train_script "$dataset")" "$d" "$output_root" "$variant" \
-            > "$outdir/stdout.log" 2> "$outdir/stderr.log"
+            ${extra_args+"${extra_args[@]}"} > "$outdir/stdout.log" 2> "$outdir/stderr.log"
         rc=$?
         set -e
     else
@@ -354,6 +421,8 @@ if [ -n "$INTERNAL_SPEC" ]; then
     RESUME="${DE_RESUME:-$RESUME}"
     RESUME_TOL="${DE_RESUME_TOL:-$RESUME_TOL}"
     THREADS_PER_JOB="${DE_THREADS:-$THREADS_PER_JOB}"
+    MODEL="${DE_MODEL:-$MODEL}"
+    WARM_DIR="${DE_WARM_DIR:-$WARM_DIR}"
     run_job "$INTERNAL_SPEC"
     exit 0
 fi
@@ -384,6 +453,7 @@ done
 echo "DiffusionEvolution full run"
 echo "  repository      : $REPO_ROOT"
 echo "  julia           : $JULIA_BIN ${JULIA_EXTRA_ARGS[*]:-}"
+echo "  model           : $MODEL$([ "$MODEL" = "anisotropic" ] && echo "   (warm start from results/{mdhfr,pse1}/$WARM_DIR[_lastout])")$([ "$MODEL" = "fullnoise" ] && echo "   (from scratch, M = gamma0 I)")"
 echo "  results run dir : $RUN_DIR   (results/{mdhfr,pse1}/$RUN_DIR)"
 echo "  variants        : $VARIANTS   (lastout -> results/{mdhfr,pse1}/${RUN_DIR}_lastout)"
 echo "  data sets       : $DATASETS"
@@ -422,6 +492,25 @@ done
 if [ "$missing" = "1" ]; then
     echo "Install the data/ directory first (see DiffusionEvolution_reproduction_guide.md)." >&2
     exit 1
+fi
+
+# anisotropic fits need the isotropic fit they are warm-started from
+if [ "$MODEL" = "anisotropic" ]; then
+    case " $STAGES " in
+        *" train "*)
+            missing_warm=()
+            for spec in "${train_specs[@]}"; do
+                IFS=':' read -r _k ds variant d <<< "$spec"
+                wr="$(warm_root "$ds" "$variant" "$d")"
+                [ -f "${wr}.pars.jld2" ] && [ -f "${wr}.settings.jld2" ] || missing_warm+=("${wr#"$REPO_ROOT/"}")
+            done
+            if [ "${#missing_warm[@]}" -gt 0 ]; then
+                echo "ERROR: --model $MODEL: missing warm starts:" >&2
+                printf '  %s\n' "${missing_warm[@]}" >&2
+                exit 1
+            fi
+            ;;
+    esac
 fi
 
 # Guard against overwriting trained models by accident (e.g. forgetting --resume): a
@@ -469,7 +558,8 @@ RUN_LOG="$REPO_ROOT/results/$RUN_DIR.log"
 mkdir -p "$REPO_ROOT/results"
 STATUS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/de_status.XXXXXX")"
 export DE_STATUS_DIR="$STATUS_DIR" DE_RUN_DIR="$RUN_DIR" DE_GAMMA="$GAMMA" \
-       DE_RESUME="$RESUME" DE_RESUME_TOL="$RESUME_TOL" DE_THREADS="$THREADS_PER_JOB"
+       DE_RESUME="$RESUME" DE_RESUME_TOL="$RESUME_TOL" DE_THREADS="$THREADS_PER_JOB" \
+       DE_MODEL="$MODEL" DE_WARM_DIR="$WARM_DIR"
 
 # Precompile once, serially: parallel first-use would race on the compile cache.
 echo "Instantiating and precompiling the Julia environment ..." | tee -a "$RUN_LOG"

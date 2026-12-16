@@ -121,6 +121,59 @@ function empirical_log_likelihood(data::Data, t::Int)
 end
 
 
+"""
+    max_transition_logdensity(C, Λ, θ, Xp, wp, Xc; prior=false, blocksize=2048)
+
+For every column `y` of `Xc` (the children), the maximum over the parents — the columns
+`x_p` of `Xp` with `wp[p] ≠ 0` — of the Gaussian log-density
+
+    log N(y; μ_p, Σ) (+ log wp[p] if `prior`),    μ_p = θ + Λ (x_p - θ),    Σ = C.L C.L'
+
+(not divided by the dimension). This is the inner loop shared by `transition_probability`,
+`transition_probability_aniso` and `transition_probability_full`.
+
+Written as matrix products instead of one triangular solve per parent: with the whitened
+children `Y = L⁻¹(Xc - c)` and parent means `U = L⁻¹(μ_p - c)` (any common shift `c`),
+
+    -½ |L⁻¹(y - μ_p)|² = -½ |y_w|² - ½ |u_p|² + u_p' y_w,
+
+so the whole parent × child table of quadratic forms is one GEMM `U'Y`, and the max over
+the parents is a column maximum of it. Cost O(d² (Mp + n) + d Mp n) instead of
+O(Mp d² n): about `d` times fewer flops, all of them in BLAS-3. Exact up to rounding: the
+shift `c` (the children's mean) keeps the norms, and so the cancellation in the identity,
+small. The parents are processed in blocks of `blocksize` so that no Mp × n table is
+ever held in memory.
+"""
+function max_transition_logdensity(C::Cholesky, Λ::AbstractMatrix, θ::AbstractVector,
+        Xp::AbstractMatrix, wp::AbstractVector, Xc::AbstractMatrix; prior::Bool=false, blocksize::Int=2048)
+
+    d, n = size(Xc)
+    L = C.L
+    c0 = -0.5 * (logdet(C) + d * log2pi)
+    c = vec(sum(Xc, dims=2)) ./ max(n, 1)
+    Y = L \ (Xc .- c)
+    y2 = vec(sum(abs2, Y, dims=1))
+    shift = θ .- c                       # μ_p - c = Λ(x_p - θ) + (θ - c)
+
+    best = fill(-Inf, n)
+    idx = findall(!iszero, wp)
+    G = Matrix{Float64}(undef, min(blocksize, length(idx)), n)
+    for lo in 1:blocksize:length(idx)
+        cols = idx[lo:min(lo + blocksize - 1, length(idx))]
+        nb = length(cols)
+        U = L \ (Λ * (Xp[:, cols] .- θ) .+ shift)
+        a = -0.5 .* vec(sum(abs2, U, dims=1))
+        prior && (a .+= log.(wp[cols]))
+        Gb = view(G, 1:nb, :)
+        mul!(Gb, U', Y)
+        Gb .+= a
+        best .= max.(best, vec(maximum(Gb, dims=1)))
+    end
+
+    return c0 .- 0.5 .* y2 .+ best
+end
+
+
 function transition_probability(x_opt, data_parent, data_child, child, t_parent, t_child, lambda, epsilon_J, epsilon_sigma;
     normalize_child=false, prior=false, gamma_param::Symbol)
     # `lambda` must be the effective floor (`lambda_eff(settings)`)
@@ -137,27 +190,10 @@ function transition_probability(x_opt, data_parent, data_child, child, t_parent,
     sigma = 0.5 * (sigma + sigma')
     sigma += epsilon_sigma*I(data_parent.d)
     C = cholesky(sigma)
-    logdet_sigma = 2.0 * sum(log, diag(C.L))
 
-    max_logp = fill(-Inf, length(child))
-    for ip in 1:data_parent.M
-        if data_parent.round[t_parent].w[ip] == 0.0
-            continue
-        end
-        mu = compute_mu( data_parent.round[t_parent].x[:, ip], lambda_t, theta, data_parent.d)
-        x_μ = data_child.round[t_child].x[:, child] .- mu
-        inv_sigma_x = C \ x_μ
-        logp = -0.5*(logdet_sigma + data_parent.d*log2pi) .- vec(0.5.*sum(x_μ .* inv_sigma_x, dims=1)) 
-        if prior
-            logp .+= log(data_parent.round[t_parent].w[ip])
-        end
-        
-        for i in eachindex(child)
-            if logp[i] > max_logp[i]
-                max_logp[i] = logp[i]
-            end
-        end
-    end
+    max_logp = max_transition_logdensity(C, lambda_t, theta,
+        data_parent.round[t_parent].x, data_parent.round[t_parent].w,
+        data_child.round[t_child].x[:, child]; prior=prior)
 
     if normalize_child
         max_logp .-= log.(data_child.round[t_child].w[child])

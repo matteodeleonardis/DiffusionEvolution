@@ -253,4 +253,21 @@ function run_low_rank_mf_analysis_dhfr(; input_fasta, wt_fasta, contacts_file, o
     fig_pca = hist2d_with_marginals(x_pca[1,:], x_pca[2, :], bins=50)
     fig_pca.savefig(output_root * ".pca.svg", format="svg", bbox_inches="tight")
     close(fig_pca)
+
+    # the counts behind the figures above, one row per model dimension
+    counts = (d=d_values, n_contacts_ou=n_positive_contacts_ou, n_contacts_low_rank=n_positive_contacts_low_rank,
+        n_contacts_plmdca=fill(n_contacts_plmdca, n_model_scores),
+        n_new_ou_vs_plmdca=n_new_contacts_ou_vs_plmdca, n_new_ou_vs_plmdca_intermediate=n_new_contacts_ou_vs_plmdca_intermediate,
+        n_new_ou_vs_plmdca_long=n_new_contacts_ou_vs_plmdca_long,
+        n_new_ou_vs_low_rank=n_new_contacts_ou_vs_low_rank, n_new_ou_vs_low_rank_intermediate=n_new_contacts_ou_vs_low_rank_intermediate,
+        n_new_ou_vs_low_rank_long=n_new_contacts_ou_vs_low_rank_long,
+        n_new_low_rank_vs_plmdca=n_new_contacts_low_rank_vs_plmdca, n_agree_ou_vs_low_rank=n_agree_predictions_ou_vs_low_rank)
+    open(output_root * ".counts.tsv", "w") do io
+        println(io, join(string.(keys(counts)), "\t"))
+        for i in 1:n_model_scores
+            println(io, join([string(v[i]) for v in values(counts)], "\t"))
+        end
+    end
+    println("Saved counts at $(output_root).counts.tsv")
+    return counts
 end

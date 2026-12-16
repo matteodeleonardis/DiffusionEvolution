@@ -7,10 +7,10 @@ out by the profile HMM). Computes and saves everything, draws no figure: see
 `rand_seq_analysis_core` in rand_seq_analysis_core.jl for what is saved and where.
 """
 function rand_seq_analysis_pse1(file_wt, file_rounds, file_nat, rand_seq, model_pars;
-    n_samples=10000, seed=1234, regenerate=false, n_samples_anc=100)
+    n_samples=10000, seed=1234, regenerate=false, n_samples_anc=100, dims=nothing)
 
     return rand_seq_analysis_core(; dataset="pse1", phmm_label="pse1", file_wt, file_rounds, file_nat,
-        rand_seq, model_pars, times=[10, 20], n_samples, seed, regenerate, n_samples_anc)
+        rand_seq, model_pars, times=[10, 20], n_samples, seed, regenerate, n_samples_anc, dims)
 end
 
 

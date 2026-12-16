@@ -29,6 +29,16 @@ module DiffusionEvolution
     include("learn_gamma.jl")
     export learn_gamma_nlopt, learn_gamma_optim, learn_fixed_optim, learn_gamma_unconstrained_optim, optimize_gd!
 
+    include("learn_anisotropic.jl")
+    export npars_aniso, aniso_x_from_isotropic, aniso_data_term, log_likelihood_aniso,
+           aniso_objective_terms, isotropic_objective_terms, learn_aniso_optim,
+           check_aniso_gradient, aniso_rates, aniso_mode_counts, simulate_ou_aniso, is_aniso_settings, aniso_kernel, log_likelihood_variants_aniso, transition_probability_aniso
+
+    include("learn_fullnoise.jl")
+    export npars_full, full_x_from_aniso, full_L, full_M, full_kernel, full_rates, full_data_term,
+           full_objective_terms, log_likelihood_full, learn_full_optim, check_full_gradient,
+           is_fullnoise_settings, log_likelihood_variants_full, transition_probability_full
+
     include("learn_gamma_l1.jl")
     export learn_gamma_nlopt_l1, learn_gamma_optim_l1, optimize_gd_l1!
 
@@ -202,6 +212,12 @@ module DiffusionEvolution
 
     include("analysis/train_and_analysis_pse1.jl")
     export run_analysis_pse1, pse1_files
+
+    include("analysis/train_and_analysis_aniso.jl")
+    export run_aniso_analysis
+
+    include("analysis/train_and_analysis_fullnoise.jl")
+    export run_fullnoise_analysis
 
     include("analysis/plmdca_dhfr.jl")
     export run_plmdca_analysis_dhfr

@@ -40,7 +40,7 @@ julia bin/cli.jl --help
 | `--dir` | Required for every mode. Run-directory name, such as `run_example`. This directory is assumed to be placed in `DiffusionEvolution/results/{data}/run_example`. Use the same name to analyse an existing training run. Don't use spaces or periods. |
 | `--dims` | One or more space-separated positive integers, for example `--dims 10 20 30`. This is required only for training. |
 | `--gamma` | Accepts `yes` or `no`; omitted value defaults to an empty string. The analysis in the paper has been made using `--gamma no`, so use this when required. `--gamma yes ` is still work-in-progress. |
-| `--random_seq` | `uniform`, `profile`, or `site_mut`. Supply this explicitly for `random_seq_analysis`. |
+| `--random_seq` | `uniform`, `profile`, `site_mut`, `pc_weighted`, or `pc_profile`. Supply this explicitly for `random_seq_analysis`. |
 
 ## 1. Preprocess the natural sequence alignments
 
@@ -209,6 +209,19 @@ statistical null models:
 | `uniform` | A common mutation probability across sites, estimated separately for each experimental round; alternative amino acids are sampled uniformly. |
 | `profile` | Independent sampling at each site from the observed, count-weighted amino-acid frequencies for each round. |
 | `site_mut` | Site-specific mutation probabilities estimated separately for each round; alternative amino acids are sampled uniformly. |
+| `pc_weighted` | Mutated sites drawn in proportion to the weight the top-*d* PCs of the natural alignment give them, with the exponent tuned per round so that the control's median in-subspace fraction matches the data's; the number of mutations is drawn from the round's own Hamming distances, and the alternative amino acid is sampled uniformly over the 19 non-wild-type residues. The control depends on *d*, so one control and one summary are produced per model dimension, named `pc_weighted_d<d>`. |
+| `pc_profile` | As `pc_weighted` — same site weighting, same per-round mutation counts, same tuning — except that the substituted residue is drawn from the **training** rounds' count-weighted per-site profile (every round but the held-out one), restricted to the non-wild-type non-gap residues. Named `pc_profile_d<d>`. |
+
+A uniform choice of the substituted residue makes the control detectable without any
+evolutionary information: it places residues never observed at that position (a median
+of 8 per sequence for DHFR and 13 for PSE1, against 0 in the experimental data), so an
+independent-site profile alone separates the sets (AUC 0.88 for DHFR, 1.00 for PSE1).
+`pc_profile` removes that first-order giveaway — at *d* = 200 the profile HMM drops to
+0.55 on DHFR — while leaving the discriminative signal intact (the oracle Gaussian stays
+at 0.92). Use it when the question is whether a model captures more than per-site
+composition. Note that `profile` instead draws each round's control from *that round's
+own* marginals, including the held-out round, which removes the first-order signal
+altogether and leaves every method at chance.
 
 The random sequences are drawn once and cached in `data/random_samples/<data>/`;
 later runs always reuse them. An incomplete or mismatched cache stops the run with

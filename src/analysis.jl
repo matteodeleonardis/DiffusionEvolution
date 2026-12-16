@@ -163,11 +163,14 @@ function plot_gamma(output::Vector)
     for i in eachindex(output)
         pars_file = output[i] * ".pars.jld2"
         settings_file = output[i] * ".settings.jld2"
-        x = JLD2.load(pars_file)["x_opt"]
-        gamma_min = JLD2.load(pars_file)["gamma_min"]
+        pars = JLD2.load(pars_file)
+        x = pars["x_opt"]
         settings = JLD2.load(settings_file)["model_settings"]
-        gammas[i] = get_gamma(x, settings.d, settings)
-        gamma_est[i] = gamma_min
+        # anisotropic / full-noise models: geometric mean of the mobilities (diag(M))
+        gammas[i] = is_fullnoise_settings(settings) ? exp(mean(log.(diag(pars["M"])))) :
+            is_aniso_settings(settings) ? exp(sum(aniso_u(x, settings.d)) / settings.d) :
+            get_gamma(x, settings.d, settings)
+        gamma_est[i] = get(pars, "gamma_min", NaN)
     end
 
 
